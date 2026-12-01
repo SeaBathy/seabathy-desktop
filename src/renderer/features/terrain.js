@@ -17,13 +17,14 @@ import { formatDdm } from '../util/coords.js';
 
 const $ = (id) => document.getElementById(id);
 const CONTOUR_STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
-// The built-in online map in the Map list: Sentinel-2 cloudless, whose licence allows
-// use in the app and saving it offline. Other maps (Esri's included, under your own
-// terms with them) go in with "Add a map link".
+// The built-in online map in the Map list: EOX's Sentinel-2 cloudless, free for
+// non-commercial use under CC BY-NC-SA 4.0 with its credit. SeaBathy saves only small
+// areas of it (see maps.js) for personal offline use, at a gentle pace. Other maps, under
+// your own terms with their providers, go in with "Add a map link".
 const SENTINEL2_CREDIT = 'Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)';
 const DEFAULT_DRAPES = [
   // Sentinel-2 is 10 m imagery: zoom 14 is its full detail.
-  { id: 'sentinel2', label: 'Sentinel-2 satellite (saves offline)', colour: '#0e7490', group: 'default',
+  { id: 'sentinel2', label: 'Sentinel-2 satellite (EOX)', colour: '#0e7490', group: 'default',
     tiles: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg', maxzoom: 14, attribution: SENTINEL2_CREDIT }
 ];
 /**

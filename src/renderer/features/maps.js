@@ -31,6 +31,15 @@ const SUGGESTED_TILE_COUNT = 30000;
 const MAX_SANE_ZOOM = 22;
 /** More than this is almost always a mistake (an area or zoom range far too big): refused. */
 const MAX_REASONABLE_TILE_COUNT = 200_000;
+/** EOX's satellite map is free for non-commercial use: at most this many tiles per saved area. */
+const EOX_MAX_TILE_COUNT = 30_000;
+
+/** True for EOX's tile servers (tiles.maps.eox.at and other *.maps.eox.at hosts). */
+function isEox(urlTemplate) {
+  let host;
+  try { host = new URL(String(urlTemplate).replace(/[{}]/g, '')).hostname.toLowerCase(); } catch { return false; }
+  return host === 'tiles.maps.eox.at' || host.endsWith('.maps.eox.at');
+}
 const ASSUMED_AVERAGE_TILE_BYTES = 25_000;
 
 /** EOX's Sentinel-2 cloudless (Copernicus Sentinel-2 imagery, 2024 edition: CC BY-NC-SA 4.0). */
@@ -309,6 +318,11 @@ export function create(app) {
       if (count <= 0) {
         status.className = 'pd-status error';
         status.textContent = 'No tiles in this area at these zooms';
+        return;
+      }
+      if (isEox(source.urlTemplate) && count > EOX_MAX_TILE_COUNT) {
+        status.className = 'pd-status error';
+        status.textContent = `That's ${formatCount(count)} tiles. EOX's satellite map can be saved in areas of up to 30,000 tiles. Make the box smaller or lower the detail.`;
         return;
       }
       if (count > MAX_REASONABLE_TILE_COUNT) {

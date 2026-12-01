@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.7 — 2026-12-02
+
+- **Smaller satellite saves:** EOX's Sentinel-2 satellite map can now be saved in areas of up to
+  30,000 tiles each (other maps keep the 200,000 limit). Make the box smaller or lower the detail
+  for a bigger area. Saving still keeps its gentle pace.
+- **Clearer licence wording:** EOX's imagery is free for non-commercial use under CC BY-NC-SA 4.0
+  with its credit; SeaBathy saves only small areas of it for personal offline use. In 3D the map
+  is now called "Sentinel-2 satellite (EOX)".
+- **Pipelines and submarine cables removed** from the buoys layer, now called "Buoys and beacons".
+  Buoys, beacons, lights and mooring areas stay.
+- **Credits:** licence links for OpenStreetMap (ODbL) and Creative Commons data, a note that
+  SeaBathy simplified the government data, and the remaining libraries listed in
+  THIRD_PARTY_NOTICES.md.
+
 ## 1.1.6 — 2026-11-18
 
 - **Polite offline downloads:** saving a map keeps a steady pace (about 20 tiles a second), pauses

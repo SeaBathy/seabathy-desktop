@@ -308,6 +308,17 @@ function tileUrl(template, z, x, y) {
   return template.replace('{z}', z).replace('{x}', x).replace('{y}', y);
 }
 
+// EOX's Sentinel-2 cloudless is free for non-commercial use (CC BY-NC-SA 4.0); SeaBathy saves
+// only small areas of it. A backstop for the same limit the download dialog applies.
+const EOX_MAX_TILES = 30_000;
+const EOX_TOO_BIG = "EOX's satellite map can be saved in areas of up to 30,000 tiles. Make the box smaller or lower the detail.";
+
+function isEoxTemplate(template) {
+  let host;
+  try { host = new URL(String(template).replace(/[{}]/g, '')).hostname.toLowerCase(); } catch { return false; }
+  return host === 'tiles.maps.eox.at' || host.endsWith('.maps.eox.at');
+}
+
 const RETRYABLE = new Set([500, 502, 504]);
 const MAX_TILE_BYTES = 8 * 1024 * 1024;
 
@@ -456,6 +467,7 @@ async function runDownload(win, { source, bounds, minZoom, maxZoom }) {
   let succeeded = 0;
   const failed = [];
   try {
+    if (isEoxTemplate(source.urlTemplate) && total > EOX_MAX_TILES) throw new Error(EOX_TOO_BIG);
     db = new Database(partial);
     db.exec('CREATE TABLE metadata (name TEXT, value TEXT); CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB); CREATE UNIQUE INDEX tile_index ON tiles (zoom_level, tile_column, tile_row);');
     const putMeta = db.prepare('INSERT INTO metadata (name, value) VALUES (?, ?)');

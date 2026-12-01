@@ -4,7 +4,7 @@
 Your depth maps in 3D, tides, sea conditions and route planning, for Windows. Works anywhere in the world.</p>
 
 <p align="center">
-  <img alt="Version 1.1.6" src="https://img.shields.io/badge/version-1.1.6-0f766e">
+  <img alt="Version 1.1.7" src="https://img.shields.io/badge/version-1.1.7-0f766e">
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white">
   <img alt="Portable, no install" src="https://img.shields.io/badge/install-none%20(portable)-success">
   <img alt="GPL-3.0 licence" src="https://img.shields.io/badge/licence-GPL--3.0-blue">
@@ -69,7 +69,7 @@ same terrain.
 
 ## Download and run
 
-1. Download **[`SeaBathy-Desktop-1.1.6.exe`](https://github.com/SeaBathy/seabathy-desktop/releases/download/v1.1.6/SeaBathy-Desktop-1.1.6.exe)** (or from
+1. Download **[`SeaBathy-Desktop-1.1.7.exe`](https://github.com/SeaBathy/seabathy-desktop/releases/download/v1.1.7/SeaBathy-Desktop-1.1.7.exe)** (or from
    the Releases page).
 2. Double-click it. There's nothing to install.
 3. The first time, Windows may say *"Windows protected your PC"*, because the exe isn't
@@ -145,7 +145,9 @@ or Google Drive folder works) to keep the newest five there.
 
 Move the map to the area and use **Offline maps → Download the area on screen**. Files go to
 `Documents\SeaBathy\OfflineDownloads` as MBTiles, which the phone app opens too. The built-in
-source is Sentinel-2 cloudless satellite imagery.
+satellite map is Sentinel-2 cloudless by EOX, free for non-commercial use under CC BY-NC-SA 4.0
+with its credit. SeaBathy saves only small areas of it (up to 30,000 tiles each) for personal
+offline use, at a gentle pace.
 </details>
 
 <details>
@@ -216,8 +218,9 @@ you use an online map or data service, your PC asks that service directly, so it
 IP address and the area you asked for. Surveys, waypoints and routes stay on your PC. The
 debug log is only shared if you share it.
 
-**Offline downloads:** the built-in offline source is Sentinel-2 cloudless, whose licence
-allows it. You can also download from any other map or link; that's your choice and your
+**Offline downloads:** the built-in satellite map is Sentinel-2 cloudless by EOX, free for
+non-commercial use under CC BY-NC-SA 4.0 with its credit; SeaBathy saves only small areas of it
+for personal offline use, at a gentle pace. You can also download from any other map or link; that's your choice and your
 responsibility under that provider's terms. Nothing is hosted or redistributed by this
 project.
 
@@ -234,4 +237,4 @@ Also from SeaBathy: the [Android app](https://github.com/SeaBathy/seabathy-andro
 [AT5 Chart Maker](https://github.com/SeaBathy/AT5-Chart-Maker).
 
 Screenshots use IMAS bathymetry (CC BY 4.0) of Hardy and Heart Reefs made with BathyPicker, and
-Sentinel-2 cloudless by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2024).
+Sentinel-2 cloudless by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2024, CC BY-NC-SA 4.0).

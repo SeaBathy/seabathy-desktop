@@ -68,7 +68,7 @@ export function showSettings(c) {
 
   const grid = addRow(content, row('Latitude and longitude grid', '', choice('Latitude and longitude grid', ['Off', 'On'],
     () => (c.showGrid() ? 1 : 0), (i) => c.onShowGridChanged(i === 1))));
-  const navMarks = addRow(content, row('Buoys, beacons, pipelines (beta)', '', choice('Buoys, beacons, pipelines (beta)', ['Off', 'On'],
+  const navMarks = addRow(content, row('Buoys and beacons (beta)', '', choice('Buoys and beacons (beta)', ['Off', 'On'],
     () => (c.showNavMarks() ? 1 : 0), (i) => c.onShowNavMarksChanged(i === 1, () => refresh()))));
 
   const zones = c.zones?.();
@@ -141,7 +141,7 @@ export function showSettings(c) {
     setRowText(xyz, 'Online map layers', onlineLayersDetail());
     setRowText(names, 'Show waypoint names on map', c.showWaypointNames() ? 'On' : 'Off');
     setRowText(grid, 'Latitude and longitude grid', c.showGrid() ? 'On' : 'Off');
-    setRowText(navMarks, 'Buoys, beacons, pipelines (beta)', c.showNavMarks() ? 'On' : 'Off');
+    setRowText(navMarks, 'Buoys and beacons (beta)', c.showNavMarks() ? 'On' : 'Off');
   }
   refresh();
   settingsHandle = showPanel('Settings', content, { onDismiss: () => { settingsHandle = null; } });

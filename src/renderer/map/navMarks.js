@@ -1,18 +1,18 @@
-// Buoys, beacons, lights, pipelines, submarine cables and mooring areas from free government
-// data (and OpenStreetMap), as on the phone (map/NavMarks.kt). Off by default, and only shown
-// once turned on (the first-launch agreement covers it). The data is built by
-// testing/navmarks in the dev folder.
+// Buoys, beacons, lights and mooring areas from free government data (and OpenStreetMap),
+// as on the phone (map/NavMarks.kt). Off by default, and only shown once turned on (the
+// first-launch agreement covers it). The data is built by testing/navmarks in the dev
+// folder; pipelines and submarine cables are left out of the desktop data.
 
 import * as maplibregl from 'maplibre-gl';
 import { addImageResolver } from './imageResolver.js';
 import MARKS from '../data/navmarks.geojson';
 import LINES from '../data/navlines.geojson';
 
-export const NAV_MARKS_CREDIT = 'Nav marks: Transport for NSW, WA DoT, Vic Gov, Qld Gov, AMSA, NOPTA, Geoscience Australia, ACMA, © OpenStreetMap';
+export const NAV_MARKS_CREDIT = 'Nav marks: Transport for NSW, WA DoT, Vic Gov, Qld Gov, AMSA, © OpenStreetMap contributors';
 export const NOT_FOR_NAVIGATION = 'Positions may be old or wrong, and many marks are missing.';
-const LAYERS = ['navlines-area-fill', 'navlines-area-line', 'navlines-pipelines', 'navlines-cables', 'navmarks'];
+const LAYERS = ['navlines-area-fill', 'navlines-area-line', 'navmarks'];
 const AREA_KINDS = ['area_anchorage', 'area_mooring', 'area_marina', 'area_channel'];
-const KIND_TITLES = { pipeline: 'Pipeline', cable: 'Submarine cable', area_anchorage: 'Anchorage', area_mooring: 'Mooring area', area_marina: 'Marina', area_channel: 'Shipping channel' };
+const KIND_TITLES = { area_anchorage: 'Anchorage', area_mooring: 'Mooring area', area_marina: 'Marina', area_channel: 'Shipping channel' };
 
 // ---------- icons: IALA region A, drawn as they look from the boat ----------
 const RED = '#e3262f', GREEN = '#17a34a', YEL = '#f5c518', BLK = '#111', MAG = '#d6249f', WHITE = '#fff', GREY = '#94a3b8';
@@ -92,14 +92,6 @@ export function drawIcon(cat, struct) {
   return cv;
 }
 
-function cableWave() {
-  const S = 2, W = 16, H = 7, cv = document.createElement('canvas'); cv.width = W * S; cv.height = H * S;
-  const c = cv.getContext('2d'); c.scale(S, S); c.strokeStyle = '#dc2626'; c.lineWidth = 1.4; c.beginPath();
-  for (let i = 0; i <= W; i++) { const y = H / 2 + Math.sin(i / W * Math.PI * 2) * 2.2; if (i) c.lineTo(i, y); else c.moveTo(i, y); }
-  c.stroke();
-  return c.getImageData(0, 0, cv.width, cv.height);
-}
-
 export class NavMarks {
   constructor(map) {
     this.map = map;
@@ -118,7 +110,6 @@ export class NavMarks {
   install() {
     const map = this.map;
     if (map.getSource('navmarks-src')) return;
-    if (!map.hasImage('navlines-cable-wave')) map.addImage('navlines-cable-wave', cableWave(), { pixelRatio: 2 });
     map.addSource('navlines-src', { type: 'geojson', data: LINES });
     map.addSource('navmarks-src', { type: 'geojson', data: MARKS });
     const vis = this.visible ? 'visible' : 'none';
@@ -128,11 +119,6 @@ export class NavMarks {
       layout: { visibility: vis }, paint: { 'fill-color': areaColour, 'fill-opacity': 0.12 } });
     map.addLayer({ id: 'navlines-area-line', type: 'line', source: 'navlines-src', filter: areas,
       layout: { visibility: vis }, paint: { 'line-color': areaColour, 'line-width': 1.5, 'line-dasharray': [3, 2] } });
-    map.addLayer({ id: 'navlines-pipelines', type: 'line', source: 'navlines-src', filter: ['==', ['get', 'kind'], 'pipeline'],
-      layout: { visibility: vis, 'line-cap': 'round' },
-      paint: { 'line-color': '#111', 'line-width': ['interpolate', ['linear'], ['zoom'], 5, 1.5, 12, 3], 'line-dasharray': [0.1, 2] } });
-    map.addLayer({ id: 'navlines-cables', type: 'line', source: 'navlines-src', filter: ['==', ['get', 'kind'], 'cable'],
-      layout: { visibility: vis }, paint: { 'line-pattern': 'navlines-cable-wave', 'line-width': 7 } });
     map.addLayer({ id: 'navmarks', type: 'symbol', source: 'navmarks-src',
       layout: { visibility: vis, 'icon-image': ['get', 'icon'], 'icon-anchor': 'bottom', 'icon-allow-overlap': true,
         'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.5, 10, 0.8, 14, 1.15, 17, 1.5] } });
@@ -151,7 +137,6 @@ export class NavMarks {
     const p = map.project([lng, lat]);
     const box = [[p.x - 12, p.y - 12], [p.x + 12, p.y + 12]];
     const f = map.queryRenderedFeatures(box, { layers: ['navmarks'] })[0]
-      || map.queryRenderedFeatures(box, { layers: ['navlines-pipelines', 'navlines-cables'] })[0]
       || map.queryRenderedFeatures(p, { layers: ['navlines-area-fill'] })[0];
     if (!f) return false;
     const q = f.properties;
