@@ -12,6 +12,9 @@ import {
 } from '../nav/units.js';
 import { toGpx, fromGpx, fromKml } from '../geo.js';
 import { sampleLonLat } from '../tif.js';
+import { tideWindow, passage } from '../nav/tideWindow.js';
+import { linked } from '../ui/creditLine.js';
+import { features } from '../features.js';
 import { ToolMode, bearingDegrees, scheduleDepthQuery, refreshWaypoints } from '../app.js';
 
 const ACCENT = '#00C8B4';
@@ -248,27 +251,125 @@ export function create(app) {
 
   // ---------------------------------------------------------------- legs
 
-  /** The shallowest survey depth along a leg (from the surveys' overviews), or null with no survey there. */
+  /**
+   * The shallowest survey height along a leg (from the surveys' overviews) as { metres, lat, lng,
+   * along: 0-1 of the leg, covered: 0-1 of it with a survey }, or null with no survey there.
+   */
   function legDepth(from, to) {
     const surveys = app.overlays.visibleDepthSurveys();
     if (!surveys.length) return null;
     const steps = Math.max(2, Math.min(400, Math.round(distanceM(from, to) / 50)));
     let shallowest = null;
+    let covered = 0;
     for (let i = 0; i <= steps; i++) {
       const lat = from.lat + ((to.lat - from.lat) * i) / steps;
       const lng = from.lng + ((to.lng - from.lng) * i) / steps;
       for (const survey of surveys) {
         const v = sampleLonLat(survey.model, lng, lat);
         if (v !== null && Number.isFinite(v)) {
-          if (shallowest === null || v > shallowest) shallowest = v;
+          if (shallowest === null || v > shallowest.metres) shallowest = { metres: v, lat, lng, along: i / steps };
+          covered++;
           break;
         }
       }
     }
-    return shallowest;
+    return shallowest && { ...shallowest, covered: covered / (steps + 1) };
   }
 
-  function showLegs() {
+  const text = (value, className = '') => el('div', `leg-total ${className}`.trim(), value);
+  const legList = (legs) => `leg${legs.length > 1 ? 's' : ''} ${legs.join(', ')}`;
+
+  /** Today and tomorrow as a bar: blue with enough water, a mark when the boat gets there leaving now. */
+  function windowBar(result, from, until, arrival) {
+    const bar = el('div', 'tide-window');
+    const at = (t) => Math.min(100, Math.max(0, ((t - from) / (until - from)) * 100));
+    const block = (className, start, end = null) => {
+      const node = el('div', className);
+      node.style.left = `${at(start)}%`;
+      if (end !== null) node.style.width = `${at(end) - at(start)}%`;
+      bar.append(node);
+      return node;
+    };
+    block('tide-window-known', from, result.knownUntilMillis);
+    for (const p of result.periods) block('tide-window-clear', p.startMillis, p.endMillis);
+    // Every six hours, a tick and the hour; at midnight, the day.
+    const t = new Date(from);
+    t.setMinutes(0, 0, 0);
+    for (t.setHours(t.getHours() + 1); t.getTime() < until; t.setHours(t.getHours() + 1)) {
+      if (t.getHours() % 6) continue;
+      const midnight = t.getHours() === 0;
+      const tick = block(midnight ? 'tide-window-tick midnight' : 'tide-window-tick', t.getTime());
+      if (at(t.getTime()) > 2 && at(t.getTime()) < 98) tick.append(el('span', '', midnight ? t.toLocaleDateString('en-AU', { weekday: 'short' }) : String(t.getHours()).padStart(2, '0')));
+    }
+    if (arrival !== null && arrival <= until) block('tide-window-mark', arrival).title = 'Leaving now, about when you get there';
+    return bar;
+  }
+
+  /** "Today     10:20–15:45  from 22:30", a line a day. */
+  function periodList(result, from, until, f) {
+    const days = new Map();
+    for (const p of result.periods) {
+      const label = new Date(p.startMillis).toDateString() === new Date(from).toDateString() ? 'Today' : 'Tomorrow';
+      const open = p.endMillis >= result.knownUntilMillis && result.knownUntilMillis >= until;
+      const start = f.clock(p.startMillis, p.startMillis);
+      days.set(label, [...(days.get(label) || []), open ? `from ${start}` : `${start}–${f.clock(p.endMillis, p.startMillis)}`]);
+    }
+    return [...days].map(([label, spans]) => label.padEnd(10) + spans.join('  ')).join('\n');
+  }
+
+  /** Leaving now, the water at each leg's shallowest charted point as the boat gets there. */
+  function passageText(p, now, f, minDepth) {
+    const { worst, short, unknownLegs } = p;
+    const unknown = unknownLegs.length ? ` No tides for ${legList(unknownLegs)}.` : '';
+    if (!worst) return text("Leaving now: no tides for the legs' shallowest points, so the water as you pass them isn't checked.", 'warn');
+    const when = f.clock(worst.arrivalMillis, now);
+    if (!short.length) return text(`Leaving now, the surveys suggest each leg's shallowest charted point has at least ${f.depth(worst.waterM)} as you pass it (least at leg ${worst.leg}, about ${when}).${unknown}`);
+    const others = short.slice(1).map((s) => s.leg);
+    return text(`Leaving now, ⚠ not enough water at leg ${worst.leg}'s shallowest point: ${worst.waterM > 0 ? `about ${f.depth(worst.waterM)}` : 'it is dry'} when you get there at ${when}, ${worst.waterM > 0 ? 'under your' : 'and you need'} ${f.depth(minDepth)}${others.length ? `; short at ${legList(others)} too.` : '.'}${unknown}`, 'warn');
+  }
+
+  /**
+   * When the tide gives enough water (draft + margin) over the route's shallowest charted point, to
+   * the end of tomorrow: a summary, a bar and the times. Null with no charted depths.
+   */
+  async function tideSection(plan, depths, s, f, now) {
+    const charted = plan.legs.map((leg, i) => ({ leg, depth: depths[i] })).filter((l) => l.depth);
+    if (!charted.length) return null;
+    const minDepth = minimumDepthM(s);
+    const shallowest = charted.reduce((a, b) => (b.depth.metres > a.depth.metres ? b : a));
+    const arrival = ({ leg, depth }) => (leg.hours === null ? null : now + (leg.cumulativeHours - leg.hours * (1 - depth.along)) * HOUR_MS);
+    const midnight = new Date(now);
+    midnight.setHours(0, 0, 0, 0);
+    midnight.setDate(midnight.getDate() + 2);
+    const until = midnight.getTime();
+    const tides = await Promise.all(charted.map((l) => features.tides.routeTides(l.depth.lat, l.depth.lng)));
+    const here = tides[charted.indexOf(shallowest)];
+    const chartDepth = -shallowest.depth.metres;
+    const where = `Shallowest charted point: leg ${shallowest.leg.number}, ${chartDepth < 0 ? `dries ${f.depth(-chartDepth)}` : f.depth(chartDepth)}.`;
+    const out = [sectionHeader('TIDE WINDOW')];
+    const result = here.missing ? null : tideWindow(chartDepth, minDepth, now, until, here.aboveDatum);
+    if (!result) return [...out, text(`${where} ${here.missing || "The tides don't cover now here."}`)];
+    const shown = (m) => f.tideHeight(m + here.shownOffsetM);
+    const end = result.knownUntilMillis >= until ? 'the end of tomorrow' : f.clock(result.knownUntilMillis, now);
+    if (result.alwaysClear) out.push(text(`${where} The surveys suggest enough water for your ${f.depth(minDepth)} (draft + margin) at every tide until ${end}: a guide, not a guarantee.`));
+    else {
+      out.push(text(`${where} Your ${f.depth(minDepth)} (draft + margin) needs a tide of ${shown(result.neededTideM)} or more.` +
+        (result.neverClear ? `\n⚠ Not enough water until ${end}: the highest tide, ${shown(result.highestTideM)} at ${f.clock(result.highestAtMillis, now)}, ${chartDepth + result.highestTideM > 0 ? `gives ${f.depth(chartDepth + result.highestTideM)}` : "doesn't cover it"}.` : ''), result.neverClear ? 'warn' : ''));
+    }
+    out.push(windowBar(result, now, until, arrival(shallowest)));
+    if (!result.alwaysClear && !result.neverClear) out.push(text(periodList(result, now, until, f), 'mono'));
+    if (s.cruiseSpeedKn > 0) {
+      const points = charted.map((l, i) => ({ leg: l.leg.number, chartDepthM: -l.depth.metres, arrivalMillis: arrival(l), tideAt: tides[i].aboveDatum || null }));
+      out.push(passageText(passage(points, minDepth), now, f, minDepth));
+    }
+    const source = caption('', 6);
+    source.append(linked(here.source));
+    const covered = charted.reduce((a, l) => a + l.depth.covered * l.leg.distanceNm, 0) / plan.totalNm;
+    out.push(source, caption(`${covered < 0.98 ? `Only ${Math.floor(covered * 100)}% of the route has charted depths: shallower water may be missed. ` : ''}A guide only: charted depths can be wrong or out of date, and the weather changes the real tide. Not for navigation.`, 0));
+    return out;
+  }
+
+  async function showLegs() {
     if (points.length < 2) {
       toast('Plan a route of two or more points first');
       return;
@@ -279,37 +380,39 @@ export function create(app) {
     const now = Date.now();
     const content = body();
     content.append(caption(`Departing now at ${f.speed(s.cruiseSpeedKn)}${fuelSet(s) ? `, burning ${f.fuel(s.fuelBurnLph)}/h` : ''}. Depths are survey depths (no tide).`, 0));
+    content.append(caption('A guide only, not for navigation.', 0));
     const minDepth = minimumDepthM(s);
     const depths = plan.legs.map((leg) => legDepth(leg.from, leg.to));
     const surveyed = app.overlays.visibleDepthSurveys().length > 0;
     plan.legs.forEach((leg, i) => {
       const name = leg.to.name?.trim() || `Point ${leg.number + 1}`;
-      const water = depths[i] === null ? null : -depths[i];
+      const water = depths[i] === null ? null : -depths[i].metres;
       const shallow = water !== null && water < minDepth;
-      let text = `Leg ${leg.number} → ${name}\n${f.bearing(leg.bearingTrue, 0)}   ${f.distance(leg.distanceNm)}   ${f.duration(leg.hours)}`;
-      if (leg.cumulativeHours !== null) text += `   arrive ${f.clock(now + leg.cumulativeHours * HOUR_MS, now)}`;
-      if (leg.fuelLitres !== null) text += `   ${f.fuel(leg.fuelLitres)}`;
-      text += `\nTotal ${f.distance(leg.cumulativeNm)}`;
-      if (surveyed && water === null) text += '   •   no survey on this leg';
-      else if (water !== null) text += `   •   least depth ${f.depth(water)}${shallow ? `  ⚠ less than ${f.depth(minDepth)}` : ''}`;
-      const box = el('div', 'leg-row' + (shallow ? ' shallow' : ''), text);
+      let line = `Leg ${leg.number} → ${name}\n${f.bearing(leg.bearingTrue, 0)}   ${f.distance(leg.distanceNm)}   ${f.duration(leg.hours)}`;
+      if (leg.cumulativeHours !== null) line += `   arrive ${f.clock(now + leg.cumulativeHours * HOUR_MS, now)}`;
+      if (leg.fuelLitres !== null) line += `   ${f.fuel(leg.fuelLitres)}`;
+      line += `\nTotal ${f.distance(leg.cumulativeNm)}`;
+      if (surveyed && water === null) line += '   •   no survey on this leg';
+      else if (water !== null) line += `   •   least depth ${f.depth(water)}${shallow ? `  ⚠ less than ${f.depth(minDepth)}` : ''}`;
+      const box = el('div', 'leg-row' + (shallow ? ' shallow' : ''), line);
       addRow(content, box, 6);
     });
     content.append(sectionHeader('TOTAL'));
     let total = `${plan.legs.length} ${plan.legs.length === 1 ? 'leg' : 'legs'}, ${f.distance(plan.totalNm)}, ${f.duration(plan.totalHours)}`;
     if (plan.totalHours !== null) total += `\nArrive ${f.clock(now + plan.totalHours * HOUR_MS, now)}`;
     if (plan.totalFuelLitres !== null) {
-      total += `\nFuel ${f.fuel(plan.totalFuelLitres)}`;
+      total += `\nFuel ${f.fuel(plan.totalFuelLitres)} (an estimate)`;
       const usable = usableFuelLitres(s);
       if (usable > 0) total += plan.totalFuelLitres > usable ? `  ⚠ more than the usable ${f.fuel(usable)}` : `, leaving ${f.fuel(usable - plan.totalFuelLitres)} plus reserve`;
     }
-    const known = depths.filter((d) => d !== null);
+    const known = depths.filter((d) => d !== null).map((d) => d.metres);
     if (known.length) {
       const water = -Math.max(...known);
-      total += `\nLeast depth on route ${f.depth(water)}`;
+      total += `\nLeast depth on route ${f.depth(water)} (from the surveys; a guide)`;
       if (water < minDepth) total += `  ⚠ below your ${f.depth(minDepth)} (draft + margin)`;
     }
-    content.append(el('div', 'leg-total', total));
+    content.append(text(total));
+    content.append(...(await tideSection(plan, depths, s, f, now) || []));
     showPanel(savedName || 'Unsaved route', content);
   }
 
@@ -388,7 +491,9 @@ export function create(app) {
     content.append(economy);
     const draft = field('Draft', () => units.depth.label, initial.draftM * units.depth.perMetre);
     const safety = field('Safety margin under keel', () => units.depth.label, initial.safetyMarginM * units.depth.perMetre);
-    content.append(caption('Draft and margin are checked against your surveys in each leg of a route.', 4));
+    content.append(caption('Draft and margin are compared with your surveys on each leg: a guide only, surveys can be old or miss hazards.', 4));
+    const mark = field('Mark shallow water in red, shallower than', () => units.depth.label, initial.shallowMarkM * units.depth.perMetre);
+    content.append(caption('Red stripes on every depth layer, in 2D and 3D. 0 turns it off. A guide only: it takes no account of the tide.', 4));
 
     let shown = { ...units };
     const read = (u) => ({
@@ -400,7 +505,8 @@ export function create(app) {
       fuelOnBoardLitres: onBoard.value() / u.fuel.perLitre,
       reservePercent: Math.min(90, reserve.value()),
       draftM: draft.value() / u.depth.perMetre,
-      safetyMarginM: safety.value() / u.depth.perMetre
+      safetyMarginM: safety.value() / u.depth.perMetre,
+      shallowMarkM: mark.value() / u.depth.perMetre
     });
     const updateEconomy = () => {
       const s = read(shown);
@@ -424,6 +530,7 @@ export function create(app) {
       onBoard.set(before.fuelOnBoardLitres * units.fuel.perLitre);
       draft.set(before.draftM * units.depth.perMetre);
       safety.set(before.safetyMarginM * units.depth.perMetre);
+      mark.set(before.shallowMarkM * units.depth.perMetre);
       fields.forEach((f) => f.relabel());
       updateEconomy();
     };

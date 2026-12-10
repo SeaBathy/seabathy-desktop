@@ -19,15 +19,20 @@ contextBridge.exposeInMainWorld('seabathy', {
   deleteFile: (dir, name) => ipcRenderer.invoke('files:delete', dir, name),
 
   httpGet: (url, options) => ipcRenderer.invoke('net:get', url, options),
+  cancelGet: (id) => ipcRenderer.invoke('net:cancel', id),
+  onGetProgress: listen('net:progress'),
   isOnline: () => ipcRenderer.invoke('net:online'),
   countryCode: () => ipcRenderer.invoke('app:country'),
+  nearestPlace: (lat, lng) => ipcRenderer.invoke('places:nearest', lat, lng),
+  coastline: () => ipcRenderer.invoke('coastline'),
 
   log: (tag, message) => ipcRenderer.invoke('log:write', tag, message),
   exportLog: () => ipcRenderer.invoke('log:export'),
 
   openTif: () => ipcRenderer.invoke('file:openTif'),
   tifFromPath: (path) => ipcRenderer.invoke('file:fromPath', path),
-  downloadSeabed: (url, name) => ipcRenderer.invoke('seabed:download', url, name),
+  findSeabed: (name) => ipcRenderer.invoke('seabed:find', name),
+  saveSeabed: (name, bytes, credits) => ipcRenderer.invoke('seabed:save', name, bytes, credits),
   openMbtilesFile: () => ipcRenderer.invoke('file:openMbtiles'),
   fileExists: (path) => ipcRenderer.invoke('file:exists', path),
   pathForFile: (file) => webUtils.getPathForFile(file),

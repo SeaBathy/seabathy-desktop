@@ -8,9 +8,13 @@ import * as tides from './features/tides.js';
 import * as maps from './features/maps.js';
 import * as route from './features/route.js';
 import * as seabed from './features/seabed.js';
+import * as structure from './features/structure.js';
+import * as plotterExport from './features/plotterExport.js';
+import * as drift from './features/drift.js';
+import * as chart from './features/chart.js';
 
 /** Every feature module, in start-up order. */
-const MODULES = [depthColours, terrain, tides, conditions, maps, route, seabed];
+const MODULES = [depthColours, terrain, tides, conditions, maps, route, seabed, structure, plotterExport, drift, chart];
 
 const registry = [];
 
@@ -24,6 +28,10 @@ export const features = {
   offlineMaps: null,
   gpx: null,
   seabed: null,
+  structure: null,
+  plotter: null,
+  drift: null,
+  chart: null,
 
   async init(app) {
     for (const module of MODULES) {

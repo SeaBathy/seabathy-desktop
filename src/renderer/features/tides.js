@@ -1,16 +1,19 @@
 // Tides, as on the phone (tides/TideFeature.kt, tides/TideDialog.kt): the
 // chip on the chart, the tide screen (now, a chart to drag along, highs and
 // lows, saving offline), places picked on the map or found by name, and
-// settings. A PC has no GPS, so tides are always for a saved place.
+// settings. A PC has no GPS, so tides are always for a saved place. Near one
+// of Maritime Safety Queensland's gauges they are its official predictions.
 
+import { linked } from '../ui/creditLine.js';
 import { toast, log } from '../core.js';
 import { el, body, sectionHeader, caption, row, addRow, button, input, showPanel, showChoicePanel, confirm } from '../ui/panels.js';
 import { svg } from '../ui/icons.js';
 import { TidePlaceStore, sunTimes, phaseName, springOrNeap, HOUR_MS } from '../tides/model.js';
 import {
   TideStore, TideMode, TideDatum, loadTideSettings, saveTideSettings, SAVE_PERIODS, periodEnd,
-  shownOffset, shownHeight, showsChartDatum, validChartDatum, validTideHeight
+  shownOffset, shownHeight, showsChartDatum, heightAboveDatum, holdsAt, validChartDatum, validTideHeight
 } from '../tides/store.js';
+import { QLD_TIDE_CREDIT, yearAt } from '../tides/official.js';
 import { tideGraph } from '../tides/graph.js';
 import { NavFormat, loadNavSettings, HeightUnit } from '../nav/units.js';
 import { bearingDegrees } from '../app.js';
@@ -59,6 +62,9 @@ function distanceKm(aLat, aLng, bLat, bLng) {
 }
 
 const modeLabel = (m) => ({ MODEL: 'Forecast (free, works offline once saved)', MANUAL: 'Manual height', OFF: 'Off' }[m]);
+const OFFICIAL_CREDIT = 'Tide predictions © State of Queensland (Department of Transport and Main Roads), CC BY 4.0.';
+const MODELLED = 'Modelled tide (Open-Meteo.com), not an official prediction';
+const officialLine = (station) => `Official prediction: ${station.name} (Maritime Safety Queensland)`;
 const datumLabel = (d) => (d === TideDatum.MEAN_SEA_LEVEL ? 'Mean sea level' : 'Chart datum (lowest tide, LAT)');
 
 /** A row with an accent icon at its start. */
@@ -82,6 +88,10 @@ export function create(app) {
   let lowestFailedAt = 0;
   let lastError = null;
   let lastFailedAt = 0;
+  let officialRunning = 0;
+  let officialFailedAt = 0;
+  let officialError = null;
+  let shownCredit = null;
   let main = null;
   let dayOffset = 0;
   let picking = false;
@@ -120,7 +130,23 @@ export function create(app) {
   const heightFormat = () => new NavFormat(loadNavSettings().units);
   document.addEventListener('nav-units-changed', () => refreshChip());
 
+  /** The credit for the tide on the chip, for the chart's credit line; null while it shows none. */
+  function chipCredit() {
+    if (chip.hidden || settings.mode !== TideMode.MODEL) return null;
+    const f = forecast();
+    if (!f) return null;
+    return f.station ? QLD_TIDE_CREDIT : 'Tides: Open-Meteo.com (CC BY 4.0), E.U. Copernicus Marine Service';
+  }
+
   function refreshChip() {
+    drawChip();
+    const credit = chipCredit();
+    if (credit === shownCredit) return;
+    shownCredit = credit;
+    app.style?.refreshAttribution();
+  }
+
+  function drawChip() {
     const s = settings;
     const now = Date.now();
     if (!s.showChip || s.mode === TideMode.OFF || picking) {
@@ -148,10 +174,46 @@ export function create(app) {
 
   // ---------------------------------------------------------------- downloading
 
+  /**
+   * Near a Maritime Safety Queensland gauge, uses its official predictions, downloading what is
+   * missing. True when they cover now; otherwise the tide model is wanted.
+   */
+  async function useOfficial(p, manual = false) {
+    const forKey = key();
+    const before = forecast()?.station;
+    const station = await store.official.choose(forKey, p[0], p[1]);
+    if (!station) {
+      officialError = null;
+      return false;
+    }
+    let tried = false;
+    if ((manual || Date.now() - officialFailedAt >= RETRY_MS) && await store.official.needsDownload(station, Date.now(), manual)) {
+      tried = true;
+      officialRunning++;
+      if (main?.isShowing && !forecast()) showMain();
+      try {
+        await store.official.download(station);
+        officialError = null;
+      } catch (error) {
+        officialFailedAt = Date.now();
+        officialError = error.message || "Couldn't download the official tides";
+        log('TideFeature', `official tides failed: ${error.message}`);
+      }
+      officialRunning--;
+    }
+    if (forKey === key()) {
+      refreshChip();
+      if (main?.isShowing && (tried || before !== forecast()?.station)) showMain();
+    }
+    return Boolean(store.official.forecast(forKey));
+  }
+
   async function refreshIfNeeded(force = false) {
     if (settings.mode !== TideMode.MODEL) return;
     const p = position();
     if (!p) return;
+    const forKey = key();
+    if (await useOfficial(p) || forKey !== key()) return;
     // Don't retry a failing download over and over.
     if (!force && Date.now() - lastFailedAt < RETRY_MS) return;
     if (force || store.needsRefresh(key(), p[0], p[1])) await refresh(false);
@@ -187,6 +249,12 @@ export function create(app) {
       return;
     }
     const forKey = key();
+    if (manual && await useOfficial(p, true)) {
+      toast(officialError || 'Official tides are up to date');
+      showMain();
+      return;
+    }
+    if (refreshing || forKey !== key()) return;
     refreshing = true;
     if (main?.isShowing && !forecast()) showMain();
     try {
@@ -230,6 +298,7 @@ export function create(app) {
     update({ ...settings, placeId, locationChosen: true, mode: TideMode.MODEL });
     lastError = null;
     await store.load(key());
+    await store.official.choose(key(), ...position());
     refreshChip();
     showMain();
     refreshIfNeeded(!forecast());
@@ -254,9 +323,23 @@ export function create(app) {
     if (!f) return 'Saved place';
     const km = distanceKm(f.requestLat, f.requestLng, f.modelLat, f.modelLng);
     const name = place()?.name || 'the spot';
-    const point = km < 1 ? `Tide point at ${name}`
-      : `Tide point ${km.toFixed(1)} km ${compass(bearingDegrees({ lat: f.requestLat, lng: f.requestLng }, { lat: f.modelLat, lng: f.modelLng }))} of ${name}`;
-    return `${point} · updated ${clock(f.fetchedMillis, now)}`;
+    const what = f.station ? 'Tide gauge' : 'Tide point';
+    const point = km < 1 ? `${what} at ${name}`
+      : `${what} ${km.toFixed(1)} km ${compass(bearingDegrees({ lat: f.requestLat, lng: f.requestLng }, { lat: f.modelLat, lng: f.modelLng }))} of ${name}`;
+    return f.station ? point : `${point} · updated ${clock(f.fetchedMillis, now)}`;
+  }
+
+  /** Which tides these are: a gauge's official prediction, or the model (and why, near a gauge). Null before there are any. */
+  function sourceLine(f) {
+    if (settings.mode !== TideMode.MODEL) return null;
+    if (f?.station) return officialLine(f.station);
+    const p = position();
+    const near = p && store.official.stationAt(p[0], p[1]);
+    if (near && officialRunning) return `Getting the official prediction for ${near.name}…`;
+    if (!f) return null;
+    if (!near) return MODELLED;
+    return officialError ? `${MODELLED}. The official prediction for ${near.name} couldn't be downloaded: ${officialError}`
+      : `${MODELLED}, until the official prediction for ${near.name} is downloaded.`;
   }
 
   function nowCard(parent, big, line, next) {
@@ -284,6 +367,12 @@ export function create(app) {
     title.innerHTML = `<span class="row-icon">${svg('ic_place_pin')}</span>`;
     title.append(place()?.name || 'No place chosen');
     whereText.append(title, el('div', 'tide-where-line', whereLine(f, now)));
+    const source = sourceLine(f);
+    if (source) {
+      const line = el('div', 'tide-where-line');
+      line.append(linked(source));
+      whereText.append(line);
+    }
     where.append(whereText, button('Change', () => showLocationPicker()));
     addRow(content, where);
 
@@ -291,7 +380,7 @@ export function create(app) {
       content.append(caption('Tides are off. Turn them on in Settings.'));
     } else if (s.mode === TideMode.MANUAL) {
       nowCard(content, format.tideHeight(s.manualHeightM), 'Manual height', null);
-    } else if ((refreshing || saving) && !curve) {
+    } else if ((refreshing || saving || officialRunning) && !curve) {
       content.append(el('div', 'tide-status', 'Getting tides…'));
     } else if (!curve) {
       content.append(el('div', 'tide-message', lastError || 'No tides downloaded for here yet.'));
@@ -305,7 +394,7 @@ export function create(app) {
         ? `${next.isHigh ? 'High' : 'Low'} ${clock(next.timeMillis, now)} · ${format.tideHeight(next.heightM + offset)} · in ${inHours(next.timeMillis - now)}`
         : null);
       // With tides saved offline, a failed forecast update doesn't matter.
-      if (lastError && !((savedUntil ?? 0) > now)) content.append(caption(`Couldn't update: ${lastError}`));
+      if (lastError && !f.station && !((savedUntil ?? 0) > now)) content.append(caption(`Couldn't update: ${lastError}`));
       chartSection(content, f, offset, now);
     }
 
@@ -319,10 +408,18 @@ export function create(app) {
       showSettings();
     }));
     content.append(buttons);
-    content.append(caption((showsChartDatum(s, f)
+    const about = caption('');
+    const official = s.mode === TideMode.MODEL && f?.station;
+    if (official) {
+      about.append((f.tenMinute
+        ? "Heights above the lowest tide (chart datum, LAT), as published: Maritime Safety Queensland's official predictions every 10 minutes, and its highs and lows. "
+        : "Heights above the lowest tide (chart datum, LAT), as published. Highs and lows are Maritime Safety Queensland's official predictions; the curve between them is drawn from them. ") +
+        `Weather can make the real tide higher or lower. ${OFFICIAL_CREDIT}`);
+    } else about.append(linked((showsChartDatum(s, f)
       ? 'Heights above the lowest tide (chart datum, LAT), like a tide table. '
       : 'Heights from mean sea level — lows read below zero until the lowest tide here is worked out (needs a connection, once). ') +
-      'Modelled tides, worked out from Open-Meteo data (CC BY 4.0, E.U. Copernicus Marine Service). Not an official tide table.'));
+      'Modelled tides, worked out from data by Open-Meteo.com (CC BY 4.0, E.U. Copernicus Marine Service). Not an official tide table.'));
+    content.append(about);
     const handle = showPanel('Tides', content, { onDismiss: () => { if (main === handle) main = null; } });
     main = handle;
   }
@@ -420,6 +517,15 @@ export function create(app) {
   function offlineSection(parent, f, until) {
     parent.append(sectionHeader('OFFLINE'));
     const now = Date.now();
+    if (f?.station) {
+      // Official predictions come a year at a time and are all kept: nothing to choose.
+      const end = f.curve.endMillis;
+      const drawn = f.tenMinute ? " Drawn from its 10-minute predictions: about 1.9 MB a year to download, stored smaller."
+        : f.station.useInterval ? " The 10-minute predictions for here (about 1.9 MB a year) aren't downloaded yet, so the curve between highs and lows is estimated." : '';
+      const next = yearAt(end) <= yearAt(now) ? " Next year's are added once they're out (around September)." : '';
+      parent.append(el('div', 'tide-offline-line', `Official tides saved offline to ${dateText(end)} · ${size(f.storedBytes)}.${drawn}${next}`));
+      return;
+    }
     const bytes = f?.storedBytes || 0;
     const forecastEnd = f && (until === null || until < now) ? f.curve.endMillis : null;
     let line;
@@ -464,7 +570,7 @@ export function create(app) {
     closeMain();
     const content = body();
     let handle;
-    content.append(caption('Tides use the nearest ocean point to where you choose.', 0));
+    content.append(caption("Near a Queensland tide gauge, tides are its official prediction (Maritime Safety Queensland); elsewhere they are modelled for the nearest ocean point.", 0));
     addRow(content, option('ic_map_pick', 'Pick on the map', 'A harbour, reef or ramp', false, () => { handle.dismiss(); startMapPick(); }));
     addRow(content, option('ic_search', 'Search a place', 'A town or harbour by name', false, () => { handle.dismiss(); showSearch(); }));
     const all = places.all;
@@ -472,7 +578,8 @@ export function create(app) {
       content.append(sectionHeader('SAVED PLACES'));
       const now = Date.now();
       for (const p of all) {
-        const until = await store.savedUntil(p.id);
+        const ends = [await store.savedUntil(p.id), await store.official.savedUntilAt(p.lat, p.lng, now)].filter((t) => t !== null);
+        const until = ends.length ? Math.max(...ends) : null;
         const detail = until === null ? 'Live forecast only' : until >= now ? `Offline until ${dateText(until)}` : `Offline tides ran out ${dateText(until)}`;
         const line = el('div', 'tide-place-row');
         const choose = option('ic_place_pin', p.name, detail, p.id === settings.placeId, () => { handle.dismiss(); select(p.id); });
@@ -558,7 +665,7 @@ export function create(app) {
     const content = body();
     const field = input({ value: suggested });
     addRow(content, field);
-    if (nearby) content.append(caption('Suggested name from © OpenStreetMap contributors (ODbL).', 2));
+    if (nearby) content.append(caption('Suggested name from GeoNames (CC BY 4.0)', 2));
     const handle = showPanel('Name this spot', content, {
       actionLabel: 'Save',
       onAction: () => {
@@ -594,6 +701,8 @@ export function create(app) {
     const datumShown = datumOffset.value;
     addRow(content, datumOffset);
     content.append(caption(`Leave empty to work it out from the tide model. Type your tide table's value (0–${height === HeightUnit.FEET ? 32 : 10} ${height.label}) to use that instead.`, 0));
+    const gauge = settings.mode === TideMode.MODEL && forecast()?.station;
+    if (gauge) content.append(caption(`With Forecast, ${gauge.name}'s official prediction is used here. It is already above chart datum (LAT), so a typed value counts only for modelled tides and for a manual height.`, 0));
     content.append(caption(`Manual tide height, from a tide table (${height.label})`, 2));
     const manual = input({ value: shown(settings.manualHeightM) });
     const manualShown = manual.value;
@@ -636,15 +745,49 @@ export function create(app) {
   // ---------------------------------------------------------------- start
 
   (async () => {
-    if (place()) await store.load(key());
+    if (place()) {
+      await store.load(key());
+      await store.official.choose(key(), ...position());
+    }
     refreshChip();
     refreshIfNeeded();
   })();
   setInterval(refreshChip, TICK_MS);
   window.addEventListener('focus', () => refreshIfNeeded());
 
+  /**
+   * The tides for a route's tide window at a spot: the official prediction of a gauge near it if
+   * saved, else the tide screen's where they hold. Answers { source, shownOffsetM, aboveDatum(t) },
+   * heights being above the survey's datum, or { missing: why there are none }.
+   */
+  async function routeTides(lat, lng) {
+    const s = settings;
+    if (s.mode === TideMode.OFF) return { missing: 'Tides are off. Turn them on in Tides → Settings for a tide window.' };
+    if (s.mode === TideMode.MANUAL) return { missing: 'Tides are set by hand: a tide window needs predicted tides.' };
+    const now = Date.now();
+    const there = store.official.stationAt(lat, lng);
+    const shown = forecast();
+    const f = await store.official.forecastAt(lat, lng, now) || (shown && holdsAt(shown, lat, lng, there) && shown.curve.covers(now) ? shown : null);
+    if (!f) {
+      const apart = store.official.index.separateAt(lat, lng);
+      if (there) return { missing: `${there.name}'s official prediction applies here but isn't downloaded yet: choose a tide spot near the route in Tides to get it.` };
+      if (apart && shown?.station) return { missing: `This point is in ${apart.name}, which has tides of its own: ${shown.station.name}'s prediction doesn't hold there. Choose a tide spot there in Tides for modelled tides.` };
+      if (shown?.station) return { missing: `${shown.station.name}'s official prediction doesn't reach this point: choose a tide spot near it in Tides.` };
+      return { missing: 'No tides for this area yet: choose a tide spot near the route in Tides.' };
+    }
+    const above = heightAboveDatum(s, f, now);
+    if (above === null) return { missing: "The lowest tide (chart datum) isn't known here yet: open Tides once with a connection." };
+    return {
+      source: f.station ? officialLine(f.station) : MODELLED,
+      shownOffsetM: (shownHeight(s, f, now) ?? above) - above,
+      aboveDatum: (t) => heightAboveDatum(s, f, t)
+    };
+  }
+
   return {
     name: 'tides',
+    routeTides,
+    credits: () => [chipCredit()].filter(Boolean),
     showMain: () => show(),
     onConnectivityRestored: () => refreshIfNeeded()
   };

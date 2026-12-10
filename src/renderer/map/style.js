@@ -5,6 +5,11 @@
 // when the connection does.
 
 import { prefs, log, isOnline } from '../core.js';
+import { currentCredit } from '../ui/creditLine.js';
+import { XYZ_PRESETS } from '../settings/presets.js';
+
+/** Waits before each automatic retry of a basemap that failed while online. */
+const RETRY_DELAYS_MS = [2000, 6000, 20000];
 
 export const BasemapType = { DARK: 'dark', OSM: 'osm', CUSTOM: 'custom', NONE: 'none' };
 
@@ -40,15 +45,17 @@ function styleFor(type, customUrl) {
 export class StyleCoordinator {
   /**
    * callbacks: onInstalled() after each style (re-add everything drawn on
-   * it), onMessage(text), onAttribution(text), overlayCredits() → [strings],
+   * it), onMessage(text), onAttribution([strings]), overlayCredits() → [strings],
    * extraCredits() → [strings].
    */
   constructor(map, callbacks) {
     this.map = map;
     this.callbacks = callbacks;
-    this.currentType = prefs.getString('last_basemap', BasemapType.DARK);
+    this.currentType = prefs.getString('last_basemap', BasemapType.OSM);
     this.customUrl = prefs.getString('custom_basemap_url', '');
     this.customAttribution = prefs.getString('custom_basemap_attribution', '');
+    this.retries = 0;
+    this.retryTimer = 0;
     // A saved "custom" choice means nothing without a link.
     if (this.currentType === BasemapType.CUSTOM && !this.customUrl) this.currentType = BasemapType.DARK;
     this.usingOfflineFallback = false;
@@ -68,7 +75,25 @@ export class StyleCoordinator {
     return Boolean(this.customUrl);
   }
 
-  saveCustomBasemap(url, attribution) {
+  /** The user's own map links, newest first: { name, url, credit }. */
+  get savedMaps() {
+    return (prefs.getJson('saved_maps', []) || []).filter((m) => m && m.url);
+  }
+
+  forgetMap(url) {
+    prefs.put('saved_maps', this.savedMaps.filter((m) => m.url !== url));
+  }
+
+  /** Uses [url] as the custom basemap. The user's own links are kept in [savedMaps], to use again. */
+  saveCustomBasemap(url, attribution, name = '') {
+    if (!XYZ_PRESETS.some((p) => p.urlTemplate === url)) {
+      let host = 'My map';
+      try {
+        host = new URL(url.replace(/[{}]/g, '')).host || host;
+      } catch { /* a link with odd characters keeps the plain name */ }
+      const label = name || this.savedMaps.find((m) => m.url === url)?.name || host;
+      prefs.put('saved_maps', [{ name: label.slice(0, 60), url, credit: attribution }, ...this.savedMaps.filter((m) => m.url !== url)].slice(0, 30));
+    }
     this.customUrl = url;
     this.customAttribution = attribution;
     prefs.put('custom_basemap_url', url);
@@ -90,7 +115,9 @@ export class StyleCoordinator {
     return this.currentType === BasemapType.CUSTOM ? BasemapType.DARK : this.currentType;
   }
 
-  async rebuild(requested = this.currentType) {
+  async rebuild(requested = this.currentType, { retry = false } = {}) {
+    clearTimeout(this.retryTimer);
+    if (!retry) this.retries = 0;
     const type = this.resolveType(requested);
     this.currentType = type;
     prefs.put('last_basemap', type);
@@ -112,12 +139,10 @@ export class StyleCoordinator {
   }
 
   apply(style, generation) {
-    const camera = { center: this.map.getCenter(), zoom: this.map.getZoom(), bearing: this.map.getBearing(), pitch: this.map.getPitch() };
     this.map.once('style.load', () => {
       if (generation !== this.generation) return;
+      if (!this.usingOfflineFallback) this.retries = 0;
       this.pendingRemote = false;
-      // Some styles set their own centre and zoom when they load; the view is put back.
-      this.map.jumpTo(camera);
       this.installAnchor();
       this.callbacks.onInstalled();
       this.refreshAttribution();
@@ -137,8 +162,12 @@ export class StyleCoordinator {
     log('SeaBathyStyle', 'handleStyleLoadFailure: falling back to offline style');
     this.usingOfflineFallback = true;
     this.pendingRemote = false;
-    this.callbacks.onMessage("Couldn't load the online basemap (no internet, or the basemap address isn't working) — showing offline layers only");
+    const wait = RETRY_DELAYS_MS[this.retries];
+    if (this.retries === 0) this.callbacks.onMessage("Couldn't load the online basemap: showing your own layers while it's tried again");
     this.apply(emptyStyle(), ++this.generation);
+    if (wait === undefined) return;
+    this.retries++;
+    this.retryTimer = setTimeout(() => this.rebuild(this.currentType, { retry: true }), wait);
   }
 
   /** The internet is back: swap the offline canvas for the chosen basemap. */
@@ -151,11 +180,7 @@ export class StyleCoordinator {
   baseAttribution() {
     if (this.usingOfflineFallback) return null;
     if (this.currentType === BasemapType.DARK || this.currentType === BasemapType.OSM) return 'OpenFreeMap © OpenMapTiles • © OpenStreetMap contributors';
-    if (this.currentType === BasemapType.CUSTOM) {
-      const text = this.customAttribution.trim() || 'Custom online tiles';
-      // Esri's terms ask for "Powered by Esri" with any of its basemaps.
-      return /arcgis/i.test(this.customUrl) && !/Powered by Esri/i.test(text) ? `${text} · Powered by Esri` : text;
-    }
+    if (this.currentType === BasemapType.CUSTOM) return currentCredit(this.customAttribution).trim() || 'Custom online tiles';
     return null;
   }
 
@@ -163,6 +188,6 @@ export class StyleCoordinator {
   refreshAttribution() {
     // 'Not for navigation' always leads the credits line: the agreement's short form, never out of sight.
     const credits = ['Not for navigation', this.baseAttribution(), ...this.callbacks.overlayCredits(), ...this.callbacks.extraCredits()].filter(Boolean);
-    this.callbacks.onAttribution([...new Set(credits)].join(' • '));
+    this.callbacks.onAttribution([...new Set(credits)]);
   }
 }

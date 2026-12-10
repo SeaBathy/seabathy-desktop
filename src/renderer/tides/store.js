@@ -2,10 +2,14 @@
 // (tides/TideStore.kt): modelled sea level from the Open-Meteo marine API
 // (free, no key), one forecast per place, saved so it works offline, plus a
 // harmonic fit to a year of data for tides months ahead. Heights are shown
-// above chart datum (the lowest tide, LAT) like a tide table.
+// above chart datum (the lowest tide, LAT) like a tide table. Near one of
+// Maritime Safety Queensland's gauges its official predictions are used
+// instead (official.js).
 
 import { prefs, api, NetworkError } from '../core.js';
 import { TideCurve, TideHarmonics, CONSTITUENTS, HOUR_MS } from './model.js';
+import { OfficialTides, StationIndex } from './official.js';
+import STATIONS from '../data/msq_stations.json';
 
 export const TideMode = { OFF: 'OFF', MODEL: 'MODEL', MANUAL: 'MANUAL' };
 export const TideDatum = { MEAN_SEA_LEVEL: 'MEAN_SEA_LEVEL', CHART_DATUM: 'CHART_DATUM' };
@@ -15,6 +19,9 @@ export const validChartDatum = (m) => Number.isFinite(m) && m >= 0 && m <= MAX_C
 export const validTideHeight = (m) => Number.isFinite(m) && m >= -2 && m <= MAX_TIDE_HEIGHT_M;
 
 const DIR = 'tides';
+const QLD_DIR = 'tides-qld';
+/** A year of 10-minute predictions is under 2 MB; a reply far beyond that isn't one. */
+const MAX_QLD_CHARS = 6_000_000;
 const DAY_MS = 24 * HOUR_MS;
 const REQUEST_LAT = 'seabathy_request_lat';
 const REQUEST_LNG = 'seabathy_request_lng';
@@ -189,6 +196,18 @@ function parseForecast(json, fetched) {
 
 const safe = (key) => key.replace(/[^A-Za-z0-9-]/g, '');
 
+/** A file's text from data.qld.gov.au, or null where there is none. */
+async function qldText(url) {
+  const result = await api.httpGet(url);
+  if (result.status === 404) return null;
+  if (result.error === 'offline') throw new NetworkError('No internet connection.');
+  if (result.error === 'timeout') throw new NetworkError("data.qld.gov.au didn't answer — check the connection and try again.");
+  if (result.error) throw new NetworkError(`data.qld.gov.au couldn't be reached: ${result.error}`);
+  if (!result.ok) throw new Error(`data.qld.gov.au returned an error (HTTP ${result.status})`);
+  if (result.body.length > MAX_QLD_CHARS) throw new Error('Tide predictions file is too big');
+  return result.body;
+}
+
 /** A place's tides: forecast, saved long-range prediction and lowest tide. */
 export class TideStore {
   constructor() {
@@ -197,11 +216,26 @@ export class TideStore {
     this.lowest = new Map();
     this.merged = new Map();
     this.sizes = new Map();
+    this.official = new OfficialTides({
+      index: StationIndex.parse(STATIONS),
+      files: {
+        list: () => api.listFiles(QLD_DIR),
+        load: (name) => api.loadFile(QLD_DIR, name),
+        save: (name, text) => api.saveFile(QLD_DIR, name, text),
+        remove: (name) => api.deleteFile(QLD_DIR, name)
+      },
+      fetchText: qldText
+    });
   }
 
-  /** The forecast while it lasts, then the saved prediction; null when neither is downloaded. */
+  /**
+   * The official prediction where one is saved; else the forecast while it lasts, then the saved
+   * prediction; null when none is downloaded.
+   */
   forecast(key) {
     const now = Date.now();
+    const official = this.official.forecast(key, now);
+    if (official) return official;
     const cached = this.merged.get(key);
     if (cached && now - cached.builtAt < REBUILD_MS) return cached.value;
     const raw = this.forecasts.get(key);
@@ -375,6 +409,7 @@ export class TideStore {
   }
 
   async forget(key) {
+    this.official.forget(key);
     await this.deleteSaved(key);
     this.lowest.delete(key);
     await api.deleteFile(DIR, `${safe(key)}.lat.json`);
@@ -391,16 +426,9 @@ export class TideStore {
     }
   }
 
-  /** The nearest town or suburb to a spot (OpenStreetMap Nominatim), to suggest a name; null offshore or offline. */
-  async nearbyName(lat, lng) {
-    const result = await api.httpGet(`https://nominatim.openstreetmap.org/reverse?lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}&format=json&zoom=14`, { userAgent: USER_AGENT });
-    if (!result.ok) return null;
-    const root = JSON.parse(result.body);
-    // A country or state means the spot is out at sea: no useful name.
-    if (['country', 'state', 'region'].includes(root.addresstype)) return null;
-    const a = root.address || {};
-    for (const k of ['suburb', 'town', 'village', 'city_district', 'city', 'hamlet', 'locality', 'bay', 'island']) if (a[k]) return a[k];
-    return root.name || null;
+  /** The nearest named place to a spot, to suggest a name, from the built-in list; null well offshore. */
+  nearbyName(lat, lng) {
+    return api.nearestPlace(lat, lng);
   }
 
   /** The forecast is missing, far from the spot, old, or runs out within a day. */
@@ -445,8 +473,34 @@ export class TideStore {
   }
 }
 
-/** How far chart datum (LAT) is below mean sea level: typed in, or from the tide model; null until known. */
-export const chartDatumBelowMsl = (s, f) => (!s.chartDatumAuto ? s.chartDatumBelowMslM : (f?.lowestTideM !== null && f?.lowestTideM !== undefined ? -f.lowestTideM : null));
+/**
+ * How far chart datum (LAT) is below mean sea level: an official prediction's own, else typed in, or
+ * from the tide model; null until known.
+ */
+export function chartDatumBelowMsl(s, f) {
+  if (!s.chartDatumAuto && !(f?.station && s.mode === TideMode.MODEL)) return s.chartDatumBelowMslM;
+  return Number.isFinite(f?.lowestTideM) ? -f.lowestTideM : null;
+}
+
+/** How far a place's tides are used from where they're for, metres: beyond this the tide is someone else's. */
+const TIDE_REACH_M = 50_000;
+
+/**
+ * True when tides hold at a spot: within reach of where they're for and, for an official prediction,
+ * only where its own gauge is the one that applies ([stationThere]).
+ */
+export const holdsAt = (f, lat, lng, stationThere) => distanceM(lat, lng, f.requestLat, f.requestLng) <= TIDE_REACH_M && (!f.station || stationThere?.id === f.station.id);
+
+/** The tide above the datum surveys are from (Tide settings), metres; null when it can't be worked out. */
+export function heightAboveDatum(s, f, t) {
+  if (s.mode === TideMode.OFF) return null;
+  const datum = chartDatumBelowMsl(s, f);
+  // A tide table's height is above chart datum; never added whole to mean-sea-level depths.
+  if (s.mode === TideMode.MANUAL) return s.datum === TideDatum.CHART_DATUM ? s.manualHeightM : datum === null ? null : s.manualHeightM - datum;
+  const msl = f?.curve.heightAt(t) ?? null;
+  if (msl === null || s.datum === TideDatum.MEAN_SEA_LEVEL) return msl;
+  return datum === null ? null : msl + datum;
+}
 
 /** What shown heights are measured from: chart datum, or mean sea level until that is known. */
 export const showsChartDatum = (s, f) => s.mode === TideMode.MANUAL || chartDatumBelowMsl(s, f) !== null;

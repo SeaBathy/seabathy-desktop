@@ -38,6 +38,23 @@ export function row(title, value = '', onClick, { destructive = false } = {}) {
   return node;
 }
 
+/** A row with a switch at its end. */
+export function switchRow(title, detail, on, enabled, onChange) {
+  const node = el('label', 'pd-row switch-row');
+  const words = el('span');
+  words.append(el('span', 'pd-row-title', title), el('span', 'pd-row-value', detail));
+  const toggle = el('span', 'switch');
+  const box = el('input');
+  box.type = 'checkbox';
+  box.checked = on && enabled;
+  box.disabled = !enabled;
+  box.addEventListener('change', () => onChange(box.checked));
+  toggle.append(box, el('span'));
+  node.append(words, toggle);
+  node.classList.toggle('off', !enabled);
+  return node;
+}
+
 /** Updates a row made by [row]. */
 export function setRowText(node, title, value = '') {
   node.replaceChildren(el('span', 'pd-row-title', title));

@@ -24,6 +24,7 @@
     <button id="btn-measure" class="top-tool" title="Measure tool" aria-label="Measure tool"></button>
   </header>
 
+  <div id="tool-chips"></div>
   <div id="map-chips"></div>
 
   <div id="bottom">
@@ -139,7 +140,7 @@
         <h3>Map on the terrain</h3>
         <div id="map-list" class="map-list"></div>
         <div id="custom-form" class="custom-form" hidden>
-          <input id="custom-name" type="text" placeholder="Name, e.g. Google satellite" autocomplete="off">
+          <input id="custom-name" type="text" placeholder="Name, e.g. My satellite map" autocomplete="off">
           <input id="custom-url" type="text" placeholder="https://…/{z}/{x}/{y}.png" autocomplete="off" spellcheck="false">
           <p class="hint">A tile link with {z}, {x} and {y}. Only add maps you're allowed to use.</p>
           <p class="form-error" id="custom-error" hidden></p>
@@ -205,6 +206,7 @@
       <div class="loading-title" id="loading-title">Loading</div>
       <div class="loading-text" id="loading-text"></div>
       <div class="loading-bar"><div></div></div>
+      <button id="loading-cancel" class="small-button" hidden>Cancel</button>
     </div>
   </div>
 

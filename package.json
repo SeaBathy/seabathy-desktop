@@ -1,7 +1,7 @@
 {
   "name": "seabathy-desktop",
   "productName": "SeaBathy Desktop",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "SeaBathy for Windows: survey depths, offline maps, sea conditions, tides, waypoints and route planning",
   "homepage": "https://github.com/SeaBathy/seabathy-desktop",
   "repository": {
@@ -20,6 +20,8 @@
     "appId": "au.opendepth.seabathy.desktop",
     "files": [
       "src/*.js",
+      "src/data/placenames.bin",
+      "src/data/australia_coast.land",
       "src/index.html",
       "src/styles.css",
       "dist/renderer.js",

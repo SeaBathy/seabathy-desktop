@@ -33,6 +33,15 @@ export function formatPair(lat, lng, mode) {
   return formatDdm(lat, lng);
 }
 
+let positionMode = MODE_DDM;
+
+/** The format positions are shown in everywhere (Settings → Position format). */
+export function setPositionMode(mode) {
+  positionMode = MODES.includes(mode) ? mode : MODE_DDM;
+}
+export const getPositionMode = () => positionMode;
+export const formatPosition = (lat, lng) => formatPair(lat, lng, positionMode);
+
 const NUMBER = /[-+]?\d+(?:\.\d+)?/g;
 
 export function parseSingle(raw, isLat) {

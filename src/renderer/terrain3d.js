@@ -86,7 +86,10 @@ export class Terrain3D {
       uDetailOn: { value: 0 },
       // 0 = colour by depth, 1 = colour by slope (degrees, up to uSlopeMax).
       uColorMode: { value: 0 },
-      uSlopeMax: { value: 20 }
+      uSlopeMax: { value: 20 },
+      // Water shallower than this many metres gets red stripes, uStripe drawn pixels apart; 0 = none.
+      uShallow: { value: 0 },
+      uStripe: { value: 8 * window.devicePixelRatio }
     };
     this.ref = 0;
     this.contourLabels = [];
@@ -191,6 +194,8 @@ uniform float uClipMin;
 uniform float uClipMax;
 uniform float uColorMode;
 uniform float uSlopeMax;
+uniform float uShallow;
+uniform float uStripe;
 varying float vElev;
 varying vec2 vDrapeUv;
 varying vec3 vObjNormal;
@@ -236,6 +241,21 @@ if (uContour > 0.0) {
   float wm = max(fwidth(cm), 1e-5);
   float major = 1.0 - min(abs(fract(cm - 0.5) - 0.5) / (wm * 1.6), 1.0);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.02, 0.05, 0.09), max(minor * 0.35, major * 0.75));
+}
+if (uShallow > 0.0 && vElev <= 0.0 && vElev > -uShallow) {
+  // Shallow water, as on the chart: red stripes with a white edge, on the slant, the same
+  // width on the screen at any zoom.
+  float across = fract((gl_FragCoord.x + gl_FragCoord.y) / uStripe);
+  if (across < 0.375) diffuseColor.rgb = vec3(0.90, 0.08, 0.12);
+  else if (across < 0.5) diffuseColor.rgb = vec3(1.0);
+}
+if (uShallow > 0.0) {
+  // A solid red line where the seabed crosses either limit of the marked water (the depth
+  // picked, and the surface), so a shoal too small to catch a stripe still has a red ring.
+  // Nothing on a level seabed lying right at a limit, where there is no crossing to draw.
+  float perPixel = fwidth(vElev);
+  float fromLimit = min(abs(vElev), abs(vElev + uShallow));
+  if (perPixel > 1e-6 && fromLimit < perPixel * uStripe / 8.0) diffuseColor.rgb = vec3(0.90, 0.08, 0.12);
 }`);
     };
 
@@ -398,6 +418,11 @@ if (uContour > 0.0) {
   setColorMode(mode, slopeMax = 20) {
     this.uniforms.uColorMode.value = mode === 'slope' ? 1 : 0;
     this.uniforms.uSlopeMax.value = slopeMax;
+  }
+
+  /** Marks water shallower than [metres] in red, as on the chart; 0 for no mark. */
+  setShallowMark(metres) {
+    this.uniforms.uShallow.value = metres > 0 ? metres : 0;
   }
 
   /** True seabed slope in degrees at a grid position, from the surrounding cells. */
@@ -1072,7 +1097,7 @@ if (uContour > 0.0) {
     const shadowChanging = new Set(['setModel', 'setExaggeration', 'setSun', 'setShadows', 'setClip']);
     const redrawing = ['setModel', 'setPalette', 'setContourInterval', 'setExaggeration', 'setSun', 'setShadows',
       'setSeaSurface', 'setAutoRotate', 'setClip', 'setDrape', 'setDetailDrape', 'setContourLabels', 'refreshContourLabelVisibility',
-      'setColorMode', 'setWaypoints', 'setBoat', 'setFollowBoat', 'cameraPreset', 'face', 'focusOn', 'focusGrid',
+      'setColorMode', 'setShallowMark', 'setWaypoints', 'setBoat', 'setFollowBoat', 'cameraPreset', 'face', 'focusOn', 'focusGrid',
       'setProfile', 'clearProfile'];
     for (const name of redrawing) {
       const original = this[name];
@@ -1095,9 +1120,38 @@ if (uContour > 0.0) {
     this.camera.updateProjectionMatrix();
   }
 
-  screenshot() {
+  /** The view as a PNG, with [credits] along its foot: the maps' makers ask for them on every picture. */
+  screenshot(credits = []) {
     this.renderer.shadowMap.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
-    return this.renderer.domElement.toDataURL('image/png');
+    const view = this.renderer.domElement;
+    if (!credits.length) return view.toDataURL('image/png');
+    const out = document.createElement('canvas');
+    const g = out.getContext('2d');
+    const size = Math.max(11, Math.round(view.width / 130));
+    const font = `${size}px "Segoe UI", sans-serif`;
+    g.font = font;
+    // Whole words, as many lines as they need: a credit is never cut short.
+    const lines = [];
+    let line = '';
+    for (const word of credits.join(' • ').split(' ')) {
+      const longer = line ? `${line} ${word}` : word;
+      if (line && g.measureText(longer).width > view.width - size * 2) {
+        lines.push(line);
+        line = word;
+      } else line = longer;
+    }
+    lines.push(line);
+    const strip = Math.round(size * (1.35 * lines.length + 0.8));
+    out.width = view.width;
+    out.height = view.height + strip;
+    g.drawImage(view, 0, 0);
+    g.fillStyle = '#0b1622';
+    g.fillRect(0, view.height, out.width, strip);
+    g.font = font;
+    g.fillStyle = '#cbd5e1';
+    g.textBaseline = 'middle';
+    lines.forEach((text, i) => g.fillText(text, size, view.height + size * (0.4 + 1.35 * (i + 0.5))));
+    return out.toDataURL('image/png');
   }
 }

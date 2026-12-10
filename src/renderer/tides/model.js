@@ -12,12 +12,17 @@ const LOOKAHEAD_MS = 7 * 24 * HOUR_MS;
 
 // ------------------------------------------------------------------ curve
 
-/** Sea level over time from hourly samples, smoothed with a cubic Hermite curve. Heights in metres. */
+/**
+ * Sea level over time from samples, smoothed with a cubic Hermite curve. Heights in metres.
+ * [knownExtremes] are highs and lows known exactly (an official table's), given as they are
+ * instead of being found on the curve.
+ */
 export class TideCurve {
-  constructor(timesMillis, heightsM) {
+  constructor(timesMillis, heightsM, knownExtremes = null) {
     if (timesMillis.length !== heightsM.length) throw new Error('times and heights differ in length');
     this.times = timesMillis;
     this.heights = heightsM;
+    this.knownExtremes = knownExtremes;
   }
 
   get startMillis() { return this.times.length ? this.times[0] : null; }
@@ -72,6 +77,7 @@ export class TideCurve {
     if (this.startMillis === null) return [];
     const start = Math.max(from, this.startMillis);
     const end = Math.min(to, this.endMillis);
+    if (this.knownExtremes) return this.knownExtremes.filter((e) => e.timeMillis >= start && e.timeMillis <= end);
     if (end - start < 2 * SCAN_STEP_MS) return [];
     const out = [];
     let hPrev = this.heightAt(start);

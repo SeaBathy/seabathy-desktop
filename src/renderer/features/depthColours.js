@@ -5,7 +5,7 @@ import { el, body, sectionHeader, caption, row, addRow, setRowText, button, inpu
 import { toast } from '../core.js';
 import {
   PALETTES, paletteById, normalised, fitRange, fractionWithin, coerceHillshade, drawLegend,
-  MIN_HILLSHADE_EXAGGERATION, MAX_HILLSHADE_EXAGGERATION, autoFitRamp
+  MIN_HILLSHADE_EXAGGERATION, MAX_HILLSHADE_EXAGGERATION, autoFitRamp, SLOPE_MAXES
 } from '../geotiff/depth.js';
 
 const SLIDER_STEPS = 1000;
@@ -16,7 +16,7 @@ const RECOLOUR_DELAY_MS = 90;
 
 const PRESETS = [
   { label: "Fit to this layer's depths", build: (s, d, h) => fitRange(s, d, h) },
-  { label: 'Reef and shallows: -1 m to -15 m', build: () => [-1, -15] },
+  { label: 'Reef and shallows: 0 m to -15 m', build: () => [0, -15] },
   { label: 'Inshore detail: -10 m to -30 m', build: () => [-10, -30] },
   { label: 'Coastal: -6 m to -100 m', build: () => [-6, -100] },
   { label: 'Offshore: -20 m to -500 m', build: () => [-20, -500] }
@@ -70,6 +70,9 @@ export function showDepthRampDialog({ layerName, shallowest, deepest, initial, h
   const coverage = caption('', 0);
   coverage.hidden = !histogram;
   content.append(coverage);
+  const shoals = el('div', 'field-error');
+  shoals.hidden = true;
+  content.append(shoals);
   const shallowValue = el('div', 'pd-value');
   const shallowSlider = slider();
   const deepValue = el('div', 'pd-value');
@@ -94,11 +97,17 @@ export function showDepthRampDialog({ layerName, shallowest, deepest, initial, h
   content.append(shadeValue, shadeSlider);
   addRow(content, shadeInput);
 
+  const colourByRow = row('Colour by', '', () => showChoicePanel('Colour by', ['Depth', 'Slope (ledges and drop-offs)'],
+    ramp.colourBy === 'slope' ? 1 : 0, (i) => apply({ ...ramp, colourBy: i ? 'slope' : 'depth' }, false, false)));
+  const slopeRow = row('Red from', '', () => showChoicePanel('Red from', SLOPE_MAXES.map(([, label]) => label),
+    SLOPE_MAXES.findIndex(([degrees]) => degrees === ramp.slopeMax), (i) => apply({ ...ramp, slopeMax: SLOPE_MAXES[i][0] }, false, false)));
   const paletteRow = row('Colour palette', '', () => showChoicePanel('Colour palette', PALETTES.map((p) => p.label),
     PALETTES.findIndex((p) => p.id === ramp.paletteId), (i) => apply({ ...ramp, paletteId: PALETTES[i].id }, false, false)));
   const invertRow = row('Reverse ramp direction', '', () => apply({ ...ramp, invert: !ramp.invert }, false, false));
   const outsideRow = row('Outside the range', '', () => apply({ ...ramp, showOutside: !ramp.showOutside }, false, false));
   content.append(sectionHeader('COLOURS'));
+  addRow(content, colourByRow);
+  addRow(content, slopeRow);
   addRow(content, paletteRow);
   addRow(content, invertRow);
   addRow(content, outsideRow);
@@ -122,8 +131,18 @@ export function showDepthRampDialog({ layerName, shallowest, deepest, initial, h
     ramp = normalised(next);
     updating = true;
     drawLegend(legend, ramp);
-    shallowEnd.textContent = formatDepth(ramp.shallowMetres);
-    deepEnd.textContent = formatDepth(ramp.deepMetres);
+    const bySlope = ramp.colourBy === 'slope';
+    shallowEnd.textContent = bySlope ? 'Flat' : formatDepth(ramp.shallowMetres);
+    deepEnd.textContent = bySlope ? `${ramp.slopeMax}° or steeper` : formatDepth(ramp.deepMetres);
+    setRowText(colourByRow, 'Colour by', bySlope ? 'Slope' : 'Depth');
+    setRowText(slopeRow, 'Red from', `${ramp.slopeMax}°`);
+    slopeRow.hidden = !bySlope;
+    paletteRow.hidden = bySlope;
+    invertRow.hidden = bySlope;
+    // Water shallower than the range, and not drawn: a reef top could be there.
+    const hidesShallows = !ramp.showOutside && ramp.shallowMetres < Math.min(0, shallowest) - 0.05;
+    shoals.hidden = !hidesShallows;
+    if (hidesShallows) shoals.textContent = `Water shallower than ${formatPlain(-ramp.shallowMetres)} m is hidden: reef tops and shoals there won't show.`;
     shallowValue.textContent = formatDepth(ramp.shallowMetres);
     deepValue.textContent = formatDepth(ramp.deepMetres);
     setRowText(paletteRow, 'Colour palette', paletteById(ramp.paletteId).label);
@@ -221,7 +240,7 @@ export function create(app) {
     name: 'depthColours',
     show,
     pickLayer() {
-      const layers = app.overlays.stackTopFirst.filter((l) => app.overlays.depthSourceFor(l.id));
+      const layers = app.overlays.stackTopFirst.filter((l) => l.ramp && app.overlays.depthSourceFor(l.id));
       if (!layers.length) toast('Load a GeoTIFF depth layer first');
       else if (layers.length === 1) show(layers[0]);
       else showChoicePanel('Choose a depth layer', layers.map((l) => l.name), -1, (i) => show(layers[i]));

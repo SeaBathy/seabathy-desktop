@@ -23,7 +23,7 @@ function kmlFromKmz(buffer) {
 }
 
 const STORE_NAMES = new Set(['prefs', 'waypoints', 'routes', 'layers', 'layers-unavailable', 'sources', 'tracks', 'recent', 'places', 'settings']);
-const FILE_DIRS = new Set(['conditions', 'tides']);
+const FILE_DIRS = new Set(['conditions', 'tides', 'tides-qld', 'reefs-nsw']);
 
 protocol.registerSchemesAsPrivileged([
   { scheme: FILE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -170,20 +170,55 @@ function filePath(dir, name) {
 
 const USER_AGENT = `SeaBathy/${app.getVersion()} (Windows)`;
 
-/** GET over https; [userAgent] as the phone sends for that service. */
-async function httpGet(url, { userAgent = USER_AGENT, binary = false, timeoutMs = 60000 } = {}) {
+const requests = new Map(); // id -> { controller, cancelled }, for requests the page can stop
+
+/**
+ * GET over https; [userAgent] as the phone sends for that service. [range] ('bytes=0-99') asks for
+ * part of a file, [head] for its size alone. With an [id] the page can stop the request, and
+ * [onBytes] hears how much of a binary reply has come: then [timeoutMs] is the longest wait for
+ * the next piece of it, not for the whole.
+ */
+async function httpGet(url, { userAgent = USER_AGENT, binary = false, timeoutMs = 60000, range = null, head = false, id = null } = {}, onBytes = null) {
   if (!/^https:\/\//i.test(url)) throw new Error('Only https links are fetched');
+  if (range !== null && !/^bytes=\d+-\d*$/.test(range)) throw new Error('Bad range');
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const entry = { controller, cancelled: false };
+  if (id) requests.set(id, entry);
+  let timer = setTimeout(() => controller.abort(), timeoutMs);
+  const stillComing = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  };
+  let got = 0;
   try {
-    const response = await net.fetch(url, { headers: { 'User-Agent': userAgent }, signal: controller.signal });
-    const body = binary ? Buffer.from(await response.arrayBuffer()) : await response.text();
-    return { ok: response.ok, status: response.status, body, retryAfter: response.headers.get('retry-after') };
+    const headers = { 'User-Agent': userAgent };
+    if (range) headers.Range = range;
+    const response = await net.fetch(url, { method: head ? 'HEAD' : 'GET', headers, signal: controller.signal });
+    let body;
+    if (head) body = null;
+    else if (!binary) body = await response.text();
+    else if (!onBytes || !response.body) body = Buffer.from(await response.arrayBuffer());
+    else {
+      const parts = [];
+      for await (const part of response.body) {
+        stillComing();
+        parts.push(part);
+        got += part.length;
+        onBytes(got);
+      }
+      body = Buffer.concat(parts);
+    }
+    return {
+      ok: response.ok, status: response.status, body, retryAfter: response.headers.get('retry-after'),
+      contentRange: response.headers.get('content-range'), contentLength: response.headers.get('content-length')
+    };
   } catch (error) {
     const offline = !net.isOnline();
-    return { ok: false, status: 0, error: offline ? 'offline' : controller.signal.aborted ? 'timeout' : String(error.message || error) };
+    const why = entry.cancelled ? 'cancelled' : offline ? 'offline' : controller.signal.aborted ? 'timeout' : String(error.message || error);
+    return { ok: false, status: 0, error: why, got };
   } finally {
     clearTimeout(timer);
+    if (id) requests.delete(id);
   }
 }
 
@@ -305,13 +340,18 @@ function tilesToFetch(bounds, minZoom, maxZoom) {
 }
 
 function tileUrl(template, z, x, y) {
-  return template.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+  // A WMS link has the tile's corners in web mercator metres instead (settings/presets.js has the same).
+  const side = 40075016.685578488 / 2 ** z;
+  const west = x * side - 20037508.342789244;
+  const north = 20037508.342789244 - y * side;
+  return template.replace('{z}', z).replace('{x}', x).replace('{y}', y).replace('{bbox-epsg-3857}', [west, north - side, west + side, north].join(','));
 }
 
-// EOX's Sentinel-2 cloudless is free for non-commercial use (CC BY-NC-SA 4.0); SeaBathy saves
-// only small areas of it. A backstop for the same limit the download dialog applies.
+// EOX's Sentinel-2 cloudless is free for non-commercial use (CC BY-NC-SA 4.0), and EOX sells
+// offline copies, so SeaBathy saves only small areas of it. The number is SeaBathy's own (EOX
+// publishes none). A backstop for the same limit the download dialog applies.
 const EOX_MAX_TILES = 30_000;
-const EOX_TOO_BIG = "EOX's satellite map can be saved in areas of up to 30,000 tiles. Make the box smaller or lower the detail.";
+const EOX_TOO_BIG = "SeaBathy saves EOX's satellite map in areas of up to 30,000 tiles. Make the box smaller or lower the detail.";
 
 function isEoxTemplate(template) {
   let host;
@@ -404,32 +444,47 @@ function samplePicks(bounds, minZoom, maxZoom, count = 8) {
 
 // ------------------------------------------------------------------ seabed depths
 
-/**
- * Saves free depth data from GMRT beside the offline maps and opens it. The
- * same area gets the same file. Written beside the final name first, so a
- * dropped connection never leaves half a file.
- */
-async function downloadSeabed(url, name) {
-  if (!/^https:\/\/www\.gmrt\.org\/services\/GridServer\?/.test(url)) return { ok: false, message: 'Not a depth service link' };
+// Depths the app downloads (features/seabed.js) are kept beside the offline maps. The same area
+// gets the same file. Beside each is <name>_sources.txt with its credits, the file BathyPicker
+// writes and AT5 Chart Maker reads.
+
+function seabedFile(name) {
+  const base = String(name).replace(/[^\w .()°-]+/g, '_').slice(0, 120);
   const dir = path.join(app.getPath('documents'), 'SeaBathy', 'Seabed');
-  fs.mkdirSync(dir, { recursive: true });
-  const target = path.join(dir, `${name.replace(/[^\w .()°-]+/g, '_')}.tif`);
-  if (fs.existsSync(target) && fs.statSync(target).size > 0) return { ok: true, info: fileInfo(target) };
-  const result = await httpGet(url, { binary: true, timeoutMs: 180000 });
-  if (!result.ok) {
-    const why = result.error === 'offline' ? 'No internet connection'
-      : result.error === 'timeout' ? "The depth service didn't answer in time"
-        : `The depth service answered ${result.status || result.error}. Try again later.`;
-    return { ok: false, message: why };
+  return { dir, tif: path.join(dir, `${base}.tif`), sources: path.join(dir, `${base}_sources.txt`) };
+}
+
+/** Depths already on this computer under [name]: { info, credit }, or null. */
+async function findSeabed(name) {
+  const file = seabedFile(name);
+  const stat = await fsp.stat(file.tif).catch(() => null);
+  if (!stat?.size) return null;
+  const text = await fsp.readFile(file.sources, 'utf8').catch(() => '');
+  const credit = text.split(/\r?\n/).filter((line) => line.startsWith('  ')).map((line) => line.trim()).join(' • ');
+  return { info: fileInfo(file.tif), credit };
+}
+
+/** Keeps downloaded depths. Written beside the final name first, so a full disk never leaves half a file. */
+async function saveSeabed(name, bytes, credits) {
+  const data = Buffer.from(bytes.buffer || bytes, bytes.byteOffset || 0, bytes.byteLength);
+  const tiff = (data[0] === 0x49 && data[1] === 0x49 && data[2] === 42) || (data[0] === 0x4d && data[1] === 0x4d && data[3] === 42);
+  if (!tiff) throw new Error('These are not depths');
+  const file = seabedFile(name);
+  await fsp.mkdir(file.dir, { recursive: true });
+  const partial = `${file.tif}.part`;
+  try {
+    await fsp.writeFile(partial, data);
+    await fsp.rename(partial, file.tif);
+  } catch (error) {
+    await fsp.rm(partial, { force: true }).catch(() => {});
+    throw error.code === 'ENOSPC' ? new Error('This computer has no room for these depths') : error;
   }
-  const head = result.body.subarray(0, 4);
-  const tiff = (head[0] === 0x49 && head[1] === 0x49 && head[2] === 42) || (head[0] === 0x4d && head[1] === 0x4d && head[3] === 42);
-  if (!tiff) return { ok: false, message: 'The depth service has no data for this area' };
-  const partial = `${target}.part`;
-  await fsp.writeFile(partial, result.body);
-  await fsp.rename(partial, target);
-  log('Seabed', `saved ${target} (${result.body.length} bytes)`);
-  return { ok: true, info: fileInfo(target) };
+  const lines = [`Sources for ${path.basename(file.tif)}`,
+    `Downloaded with SeaBathy Desktop ${app.getVersion()} on ${new Date().toISOString().slice(0, 10)}. Not for navigation.`, '',
+    ...credits.map((credit) => `  ${String(credit).replace(/\s+/g, ' ')}`), ''];
+  await fsp.writeFile(file.sources, lines.join('\n'), 'utf8').catch(() => {});
+  log('Seabed', `saved ${path.basename(file.tif)} (${data.length} bytes)`);
+  return fileInfo(file.tif);
 }
 
 function downloadsDir() {
@@ -672,7 +727,21 @@ app.whenReady().then(() => {
     await fsp.rm(`${filePath(dir, name)}.bak`, { force: true });
   });
 
-  ipcMain.handle('net:get', (_e, url, options) => httpGet(url, options));
+  ipcMain.handle('net:get', (event, url, options) => {
+    let told = 0;
+    const onBytes = options?.id && options.binary ? (bytes) => {
+      if (Date.now() - told < 250 || event.sender.isDestroyed()) return;
+      told = Date.now();
+      event.sender.send('net:progress', { id: options.id, bytes });
+    } : null;
+    return httpGet(url, options, onBytes);
+  });
+  ipcMain.handle('net:cancel', (_e, id) => {
+    const entry = requests.get(id);
+    if (!entry) return;
+    entry.cancelled = true;
+    entry.controller.abort();
+  });
   ipcMain.handle('net:online', () => net.isOnline());
   ipcMain.handle('app:country', () => app.getLocaleCountryCode());
 
@@ -699,7 +768,8 @@ app.whenReady().then(() => {
     }
     return fileInfo(file);
   });
-  ipcMain.handle('seabed:download', (_e, url, name) => downloadSeabed(url, name));
+  ipcMain.handle('seabed:find', (_e, name) => findSeabed(name));
+  ipcMain.handle('seabed:save', (_e, name, bytes, credits) => saveSeabed(name, bytes, credits));
   ipcMain.handle('file:openMbtiles', (event) => pickFile(event, 'Load MBTiles file', [{ name: 'MBTiles', extensions: ['mbtiles'] }]));
   ipcMain.handle('file:exists', async (_e, file) => fsp.access(file).then(() => true, () => false));
   ipcMain.handle('file:openText', async (event, extensions) => {
@@ -725,6 +795,8 @@ app.whenReady().then(() => {
     return result.filePath;
   });
   ipcMain.handle('file:show', (_e, file) => shell.showItemInFolder(file));
+  ipcMain.handle('coastline', () => fsp.readFile(path.join(__dirname, 'data', 'australia_coast.land')));
+  ipcMain.handle('places:nearest', (_e, lat, lng) => require('./placeNames.js').nearestPlace(lat, lng));
 
   ipcMain.handle('mbtiles:open', (_e, file) => {
     try {

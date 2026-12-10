@@ -16,7 +16,8 @@ export const ColourChoice = {
   TEMP_BELOW: { name: 'TEMP_BELOW', label: 'Temperature at depth (model)', forecast: false, satellite: SatelliteKind.TEMP_BELOW, isTemperature: true },
   CHLOROPHYLL: { name: 'CHLOROPHYLL', label: 'Chlorophyll (satellite, 5-day blend)', forecast: false, satellite: SatelliteKind.CHLOROPHYLL },
   SEA_LEVEL: { name: 'SEA_LEVEL', label: 'Sea level and eddies (satellite)', forecast: false, satellite: SatelliteKind.SEA_LEVEL },
-  SALINITY: { name: 'SALINITY', label: 'Salinity (satellite)', forecast: false, satellite: SatelliteKind.SALINITY }
+  SALINITY: { name: 'SALINITY', label: 'Salinity (satellite)', forecast: false, satellite: SatelliteKind.SALINITY },
+  WATER_CLARITY: { name: 'WATER_CLARITY', label: 'Water clarity (satellite estimate)', forecast: false, satellite: SatelliteKind.WATER_CLARITY, fixedRange: true }
 };
 export const COLOUR_CHOICES = Object.values(ColourChoice);
 
@@ -58,6 +59,8 @@ const WIND_COLOURS = [0x6271b7, 0x39619f, 0x4a94a9, 0x4d8d7b, 0x53a553, 0x359f35
 const WIND_AT = [0, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21].map((v) => v / 21);
 /** Clear blue water to green and yellow plankton-rich water. */
 const PLANKTON = [0x1b2a6b, 0x1f5fa8, 0x1f9aa6, 0x2db36b, 0x8ccb3a, 0xe5d93a, 0xb5651d];
+/** Murky brown and green to clear blue. */
+const CLARITY = [0x6b4a2b, 0x8a7b3c, 0x5e9a4e, 0x2e9e8f, 0x2a7fc1, 0x2350a8, 0x1b2a6b];
 /** Blue below the average, white on it, red above. */
 const DIVERGING = [0x1b3a8c, 0x3b82c4, 0x9ccbe6, 0xf4f6f8, 0xf5b7a0, 0xd9543c, 0x8e1616];
 /** Calm water dark, sharp temperature breaks bright. */
@@ -141,6 +144,8 @@ export class ColourScale {
         const [lo, hi] = stretch(values, 0.5) || [33, 37];
         return new ColourScale(lo, hi, false, SPECTRUM);
       }
+      // Metres of visibility, 1 to 30.
+      case ColourChoice.WATER_CLARITY: return new ColourScale(1, 30, true, CLARITY);
       case ColourChoice.CHLOROPHYLL: {
         const logs = values && Float32Array.from(values, (v) => (v > 0 ? Math.log10(v) : NaN));
         const [lo, hi] = stretch(logs, 0.5) || [-1.5, 1];

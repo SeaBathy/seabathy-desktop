@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.1.8 — 2026-12-10
+
+Brings over what the Android app had gained by 1.5.8.
+
+- **High-detail depths:** Get seabed depths now offers high detail for Australia, the USA, Canada,
+  Europe, New Zealand and some Pacific islands, as well as worldwide. Draw a box on the chart; each
+  file is saved with a note of its sources.
+- **Make a chart:** turn a depth layer into a chart with your own lines, colours, soundings, safety
+  depth and highlighted band, and save its lines and soundings.
+- **On the chart:** contour lines, colour by slope, shallow water marked red, a scale bar, and a
+  choice of position format.
+- **Fishing tools:** find structure, the drift planner, and an export for a chartplotter's SD card.
+- **Australia:** shipwrecks, artificial reefs, shark control gear, fishing closures and NSW seabed
+  reefs. Marine park zones now include Tasmania's reserves and seasonal closures.
+- **Ready-made maps:** the Australian coast at low and high tide, and satellite-estimated shallow
+  depths. Map links you add are remembered.
+- **Tides:** Maritime Safety Queensland's official predictions near its stations, and a tide window
+  for routes.
+- **Sea conditions:** water clarity (a rough visibility from satellite pictures). The sea and water
+  lines of the box step through their maps. If a satellite's pictures stop, a fresher one is used:
+  chlorophyll had been stuck at 20 November.
+- **Credits and privacy:** EOX's current credit, now also on saved 3D pictures; suggested place
+  names come from a list inside the app instead of OpenStreetMap's Nominatim, so your spots aren't
+  sent anywhere; maps whose makers don't allow it can't be saved offline; the licences page has every
+  data source, the source code link and the full GPL text.
+- **Fixed:** depth files with empty tiles open properly, and the view no longer jumps back after a
+  basemap loads.
+- **Clearer terms:** the first-run terms now cover forecasts and modelled tides, changing marine
+  park zones and fishing rules, protected wrecks (Underwater Cultural Heritage Act 2018), maps and
+  links you add, and charts or GPX you put on a plotter. The no-warranty line now says it applies
+  to the extent the law allows and keeps your rights under the Australian Consumer Law. The full
+  terms link opens seabathy.com/terms in your browser. You'll be asked to agree once more.
+- **Route wording:** route legs, least depth and fuel are marked as a guide or an estimate, and
+  the route panel says it's a guide only, not for navigation.
+- **Sea conditions:** a reminder to check the official marine forecast and warnings before you go.
+
 ## 1.1.7 — 2026-12-02
 
 - **Smaller satellite saves:** EOX's Sentinel-2 satellite map can now be saved in areas of up to

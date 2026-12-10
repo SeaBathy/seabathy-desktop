@@ -46,6 +46,9 @@ const js = (win, code) => win.webContents.executeJavaScript(code, true);
 
 async function run(win) {
   await wait(2500);
+  // The first-launch agreement, accepted as a new user would.
+  check(await js(win, `(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent === 'I agree'); b?.click(); return Boolean(b); })()`), 'first-launch agreement shown');
+  await wait(300);
   await js(win, `window.seabathy.tifFromPath(${JSON.stringify(tif)}).then((info) => window.seabathyTest.loadGeoTiff(info))`);
   await wait(3000);
   const layer = await js(win, `(() => { const l = window.seabathyTest.app.overlays.stackTopFirst[0]; return l && { id: l.id, kind: l.kind }; })()`);
@@ -56,6 +59,46 @@ async function run(win) {
   check(Number.isFinite(depth) && depth < 0, `depth at the survey centre ${depth?.toFixed?.(1)} m`);
   await wait(1500);
   await shot(win, '1-chart.png');
+
+  // Contour lines, with their depths written on them.
+  const lines = await js(win, `(async () => {
+    const { app } = window.seabathyTest;
+    app.overlays.setContours(${JSON.stringify(layer.id)}, { on: true, metres: null });
+    await new Promise((r) => setTimeout(r, 2500));
+    const drawn = app.map.queryRenderedFeatures({ layers: ['contours-' + ${JSON.stringify(layer.id)} + '-line'] });
+    const labels = app.map.queryRenderedFeatures({ layers: ['contours-' + ${JSON.stringify(layer.id)} + '-label'] });
+    return { lines: drawn.length, labels: labels.map((f) => f.properties.label) };
+  })()`);
+  check(lines.lines > 0, `contour lines drawn (${lines.lines})`);
+  check(lines.labels.length > 0, `contour labels drawn (${[...new Set(lines.labels)].slice(0, 5).join(', ')})`);
+  await shot(win, '1b-contours.png');
+
+  // Slope colours and the red shallow-water mark redraw the tiles.
+  const red = await js(win, `(async () => {
+    const { app } = window.seabathyTest;
+    const id = ${JSON.stringify(layer.id)};
+    const l = app.overlays.layers.find((x) => x.id === id);
+    const before = app.overlays.detailUrl(l);
+    const ramp = { ...l.ramp };
+    app.overlays.setRamp(id, { ...ramp, colourBy: 'slope' });
+    const slope = app.overlays.detailUrl(l);
+    await new Promise((r) => setTimeout(r, 1500));
+    return { changed: slope !== before, ramp };
+  })()`);
+  check(red.changed, 'slope colours ask for new tiles');
+  await shot(win, '1c-slope.png');
+  const depthHere = -Math.round(depth) + 10;
+  const marked = await js(win, `(async () => {
+    const { app } = window.seabathyTest;
+    const id = ${JSON.stringify(layer.id)};
+    app.overlays.setRamp(id, ${JSON.stringify(red.ramp)});
+    const l = app.overlays.layers.find((x) => x.id === id);
+    window.seabathyTest.setShallowWater(${depthHere});
+    await new Promise((r) => setTimeout(r, 1500));
+    return app.overlays.detailUrl(l);
+  })()`);
+  check(marked.includes(`red=${depthHere}`), `water under ${depthHere} m marked red`);
+  await shot(win, '1d-red.png');
 
   // A route across the survey, west to east over the escarpment.
   const legs = await js(win, `(async () => {
@@ -88,9 +131,13 @@ async function run(win) {
   const maps = await js(win, `[...document.querySelectorAll('#map-list .map-name')].map((e) => e.textContent)`);
   check(maps[0] === 'Depth colours' && maps[1] === 'Sentinel-2 satellite (EOX)' && !maps.some((m) => /esri/i.test(m)) && !maps.includes('OpenStreetMap'), `3D Map list (${maps.join(', ')})`);
   await shot(win, '3-terrain.png');
+  const picture = await js(win, `(async () => {
+    const t = document.getElementById('terrain-credits');
+    return { credits: t.textContent, hidden: t.hidden };
+  })()`);
+  check(!/s2maps/.test(picture.credits), '3D credits use the current wording');
 
-  // Sentinel-2 (EOX) offers "Save this area offline" (small areas only, see maps.js). (Esri isn't built in: its
-  // terms need an ArcGIS licence; links people add themselves to arcgis hosts are view-only.)
+  // Sentinel-2 (EOX) offers "Save this area offline" (small areas only, see maps.js).
   const saveShownFor = (name) => js(win, `(async () => {
     const item = [...document.querySelectorAll('#map-list .map-item')].find((e) => e.querySelector('.map-name')?.textContent === ${JSON.stringify(name)});
     item?.click();
@@ -98,7 +145,17 @@ async function run(win) {
     return !document.getElementById('btn-save-offline').hidden;
   })()`);
   check(await saveShownFor('Sentinel-2 satellite (EOX)'), '"Save this area offline" offered for Sentinel-2');
+  check(/EOxCloudless https:\/\/cloudless\.eox\.at/.test(await js(win, `document.getElementById('terrain-credits').textContent`)), "EOX's credit shown in 3D");
+  await wait(6000);
+  const picturePath = path.join(outDir, '3b-saved.png');
+  require('electron').dialog.showSaveDialog = async () => ({ canceled: false, filePath: picturePath });
+  await js(win, `document.getElementById('btn-screenshot').click()`);
+  for (let i = 0; i < 20 && !fs.existsSync(picturePath); i++) await wait(250);
+  check(fs.existsSync(picturePath), '3D picture saved (look for the credits along its foot)');
   await saveShownFor('Depth colours');
+
+  // Place names come from the built-in list.
+  check(await js(win, `window.seabathy.nearestPlace(-42.88, 147.33)`) === 'Hobart', 'built-in place names');
 
   await js(win, `document.getElementById('btn-terrain-close')?.click()`);
 

@@ -4,21 +4,27 @@
 
 import * as maplibregl from 'maplibre-gl';
 import { api, prefs, loadPrefs, toast, log, logError, isOnline } from './core.js';
-import { el, dismissAll, showPanel, body, caption, confirm } from './ui/panels.js';
+import { el, dismissAll, showPanel, showChoicePanel, body, caption } from './ui/panels.js';
 import { icon, svg } from './ui/icons.js';
 import { StyleCoordinator, BasemapType } from './map/style.js';
 import { OverlayLayers } from './map/overlays.js';
 import { LayerPanel } from './ui/layerPanel.js';
 import { WaypointStore, NewWaypointSheet, renderWaypointList, showWaypointEditor, showCoordinateEditor, iconById } from './ui/waypoints.js';
 import { showSettings, DepthDisplayMode } from './ui/settingsPanel.js';
-import { NavFormat, loadNavSettings, setSystemCountry } from './nav/units.js';
-import { formatDdm } from './util/coords.js';
+import { NavFormat, loadNavSettings, saveNavSettings, setSystemCountry } from './nav/units.js';
+import { formatPosition, setPositionMode, getPositionMode } from './util/coords.js';
+import { FishingLayers } from './map/fishingLayers.js';
+import { showMapInfo } from './ui/mapInfo.js';
 import { rasterQuality } from './settings/presets.js';
 import { features } from './features.js';
 import { Graticule } from './map/graticule.js';
 import { NavMarks, confirmNotForNavigation, NAV_MARKS_CREDIT } from './map/navMarks.js';
 import * as safetyTerms from './ui/safetyTerms.js';
-import { MarineZones, ZoneMode, NOT_OFFICIAL } from './map/marineZones.js';
+import { MarineZones, ZoneMode } from './map/marineZones.js';
+import { isPicking } from './depths/areaPicker.js';
+import { linked } from './ui/creditLine.js';
+import { setShallowMark, getShallowMark } from './geotiff/depth.js';
+import { CHOICES, settingsOf } from './map/depthContours.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -79,12 +85,17 @@ function applyVisual() {
 
 // ------------------------------------------------------------------ loading overlay
 
-export function setLoading(title, text = '') {
+/** [fraction] (0..1) fills the bar; without one it only moves. [onCancel] shows a Cancel button. */
+export function setLoading(title, text = '', { fraction = null, onCancel = null } = {}) {
   $('loading').hidden = !title;
-  if (title) {
-    $('loading-title').textContent = title;
-    $('loading-text').textContent = text;
-  }
+  if (!title) return;
+  $('loading-title').textContent = title;
+  $('loading-text').textContent = text;
+  const bar = document.querySelector('.loading-bar div');
+  bar.classList.toggle('known', fraction !== null);
+  bar.style.width = fraction === null ? '' : `${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%`;
+  $('loading-cancel').hidden = !onCancel;
+  $('loading-cancel').onclick = onCancel;
 }
 
 export function showAlert(message, title = 'SeaBathy') {
@@ -147,9 +158,11 @@ function showLayer(layer) {
 
 function installAppLayers() {
   const map = app.map;
+  app.fishing.installAreas();
   app.zones.installAreas();
   app.navMarks.install();
   app.zones.installPoints();
+  app.fishing.installPoints();
   app.graticule.install();
   map.addSource('measure', { type: 'geojson', data: EMPTY });
   map.addLayer({ id: 'measure-casing', type: 'line', source: 'measure', filter: ['==', '$type', 'LineString'], paint: { 'line-color': CASING, 'line-width': 6 } });
@@ -210,7 +223,7 @@ export function scheduleDepthQuery() {
 
 function showCoordinates() {
   const [lat, lng] = mapCentre();
-  $('coords').textContent = formatDdm(lat, lng);
+  $('coords').textContent = formatPosition(lat, lng);
 }
 
 // ------------------------------------------------------------------ tools
@@ -240,6 +253,7 @@ export function toggleTool(mode) {
 }
 
 function handleMapClick(lat, lng) {
+  if (isPicking()) return;
   switch (app.tool) {
     case ToolMode.WAYPOINT:
       if (!app.sheet.isVisible) app.sheet.show(lat, lng);
@@ -251,10 +265,14 @@ function handleMapClick(lat, lng) {
       app.measure.push({ lat, lng });
       refreshMeasure();
       break;
-    default:
-      if (app.navMarks?.click(lat, lng)) break;
-      if (app.zones?.click(lat, lng)) break;
-      features.onMapClick?.(lat, lng);
+    default: {
+      const at = app.map.project([lng, lat]);
+      const mark = features.structure.describe(at);
+      if (!mark && app.navMarks?.click(lat, lng)) break;
+      const info = mark || app.fishing.describePoint(at) || app.fishing.withClosure(at, app.zones.describe(at)) || app.fishing.describeArea(at) || app.zones.describeName(at);
+      if (info) showMapInfo(app.map, [lng, lat], info);
+      else features.onMapClick?.(lat, lng);
+    }
   }
 }
 
@@ -449,22 +467,25 @@ export function syncBasemap() {
 
 // ------------------------------------------------------------------ files
 
-export async function loadGeoTiff(info, { attribution = '' } = {}) {
-  if (!info) return;
+/** Opens a GeoTIFF as a layer and shows it; answers the layer, or null when it couldn't be opened. */
+export async function loadGeoTiff(info, { attribution = '', heights = false, partial = false } = {}) {
+  if (!info) return null;
   dismissAll();
   closeSidePanel();
   setLoading('Loading GeoTIFF', info.name);
   try {
     const layer = await app.overlays.addGeoTiff(info, {
-      attribution,
+      attribution, heights, partial,
       onProgress: (f) => setLoading('Loading GeoTIFF', `${info.name} — ${Math.round(f * 100)}%`)
     });
     const bounds = app.overlays.boundsOf(layer.id);
     if (bounds) showArea(bounds);
     toast(`Loaded ${layer.name}`);
+    return layer;
   } catch (error) {
     logError('Import', `GeoTIFF ${info.name} FAILED`, error);
     showAlert(error.message || `Couldn't load ${info.name}`);
+    return null;
   } finally {
     setLoading(null);
   }
@@ -518,6 +539,51 @@ function bindDragAndDrop() {
   });
 }
 
+/**
+ * Words that keep a credit written out on the chart, from each provider's terms: OpenStreetMap and
+ * the map built from it, EOX, Open-Meteo and Copernicus. The rest are CC BY or public domain, the
+ * full list one click away.
+ */
+const ALWAYS_SHOWN = ['Not for navigation', 'OpenStreetMap', 'OpenMapTiles', 'OpenFreeMap', 'EOX', 'EOx', 'Open-Meteo', 'Copernicus'];
+/** With no more credits than this, every one is written out. */
+const CREDITS_SHOWN = 4;
+
+// ------------------------------------------------------------------ scale bar
+
+let scaleBar = null;
+
+function showScaleBar(on) {
+  if (scaleBar) app.map.removeControl(scaleBar);
+  scaleBar = null;
+  if (!on) return;
+  const unit = { nm: 'nautical', km: 'metric', mi: 'imperial' }[loadNavSettings().units.distance.label] || 'nautical';
+  scaleBar = new maplibregl.ScaleControl({ maxWidth: 110, unit });
+  app.map.addControl(scaleBar, 'top-left');
+}
+
+// ------------------------------------------------------------------ contour lines
+
+/** Off, Auto or a spacing for a survey's contour lines. */
+function pickContours(layer) {
+  const now = settingsOf(layer);
+  const labels = ['Off', 'Auto: to suit the depths on screen', ...CHOICES.map((m) => `Every ${m} m`)];
+  const selected = !now.on ? 0 : now.metres === null ? 1 : CHOICES.indexOf(now.metres) + 2;
+  showChoicePanel('Contour lines', labels, selected, (i) => {
+    app.overlays.setContours(layer.id, { on: i > 0, metres: i > 1 ? CHOICES[i - 2] : null });
+    app.layerPanel.rebuild();
+  });
+}
+
+/** Draft, units or the shallow-water mark were changed in Boat & units. */
+document.addEventListener('nav-units-changed', () => {
+  if (!app.overlays) return;
+  const before = getShallowMark();
+  setShallowMark(loadNavSettings().shallowMarkM);
+  if (getShallowMark() !== before) app.overlays.redrawDepths();
+  app.overlays.contours.unitsChanged();
+  showScaleBar(prefs.getBoolean('show_scale_bar', true));
+});
+
 // ------------------------------------------------------------------ settings
 
 function openSettings() {
@@ -560,6 +626,19 @@ function openSettings() {
       prefs.put('show_grid', on);
       app.graticule.setVisible(on);
     },
+    showScaleBar: () => prefs.getBoolean('show_scale_bar', true),
+    onShowScaleBarChanged: (on) => {
+      prefs.put('show_scale_bar', on);
+      showScaleBar(on);
+    },
+    positionFormat: getPositionMode,
+    onPositionFormatChanged: (mode) => {
+      prefs.put('position_format', mode);
+      setPositionMode(mode);
+      showCoordinates();
+    },
+    fishing: () => app.fishing,
+    onFishingChanged: refreshCredits,
     zones: () => app.zones,
     onZonesChanged: () => { refreshCredits(); refreshQuickZones(); },
     confirmZones,
@@ -576,6 +655,8 @@ function openSettings() {
     },
     onGetSeabed: () => features.seabed?.show(),
     onExportGpx: () => features.gpx?.exportAll(),
+    onExportPlotter: () => features.plotter.show(),
+    onDrift: () => features.drift.show(),
     onExportLog: async () => {
       const path = await api.exportLog();
       if (path) toast(`Saved the debug log to ${path}`);
@@ -606,10 +687,14 @@ async function init() {
   });
   app.map = map;
   map.addControl(new maplibregl.NavigationControl({ showZoom: false, visualizePitch: true }), 'top-right');
+  setShallowMark(loadNavSettings().shallowMarkM);
   app.graticule = new Graticule(map);
   app.graticule.visible = prefs.getBoolean('show_grid', false);
   app.navMarks = new NavMarks(map);
   app.zones = new MarineZones(map);
+  app.fishing = new FishingLayers(map);
+  setPositionMode(prefs.getString('position_format', ''));
+  showScaleBar(prefs.getBoolean('show_scale_bar', true));
   // Always starts off: turning it on asks for the not-for-navigation tick again.
 
   app.overlays = new OverlayLayers(map, {
@@ -630,17 +715,39 @@ async function init() {
   app.style = new StyleCoordinator(map, {
     onInstalled: onStyleInstalled,
     onMessage: toast,
-    onAttribution: (text) => {
-      $('credits').textContent = text;
-      $('credits').hidden = !text;
+    onAttribution: (credits) => {
+      const base = app.style?.baseAttribution();
+      const shown = credits.length > CREDITS_SHOWN ? credits.filter((c) => c === base || ALWAYS_SHOWN.some((w) => c.includes(w))) : credits;
+      const line = $('credits');
+      line.replaceChildren(linked(shown.join(' • ')));
+      line.title = credits.join('\n');
+      line.hidden = !credits.length;
+      if (shown.length < credits.length) {
+        const more = el('button', 'credit-more', `+${credits.length - shown.length} more`);
+        more.addEventListener('click', () => {
+          const content = body();
+          for (const credit of credits) {
+            const item = caption('', 6);
+            item.append(linked(credit));
+            content.append(item);
+          }
+          showPanel('Map and data credits', content);
+        });
+        line.append(' ', more);
+      }
     },
     overlayCredits: () => app.overlays.visibleAttributions(),
-    extraCredits: () => [...features.credits(), ...(app.navMarks?.visible ? [NAV_MARKS_CREDIT] : []), ...(app.zones?.credits() || [])]
+    extraCredits: () => [...features.credits(), ...(app.navMarks?.visible ? [NAV_MARKS_CREDIT] : []), ...(app.zones?.credits() || []), ...(app.fishing?.credits() || [])]
   });
   addQuickZones();
   app.layerPanel = new LayerPanel($('layers-list'), app.overlays, {
     onEditDepthColours: (layer) => features.depthColours?.show(layer),
     onOpen3d: (layer) => features.terrain?.open(layer),
+    onContours: pickContours,
+    onStructure: (layer) => features.structure.find(layer),
+    onMakeChart: (layer) => features.chart.make(layer),
+    onEditChart: (layer) => features.chart.edit(layer),
+    onSaveChart: (layer) => features.chart.save(layer),
     onShowLayer: showLayer
   });
   app.sheet = new NewWaypointSheet(saveNewWaypoint);
@@ -695,11 +802,16 @@ async function init() {
   // Back online: the basemap and the sea conditions catch up.
   window.addEventListener('online', () => {
     app.style.onConnectivityRestored();
+    app.fishing.onConnectivityRestored();
     for (const feature of features.all()) feature.onConnectivityRestored?.();
   });
 
   // For the test scripts (driven through the DevTools protocol).
-  window.seabathyTest = { app, features, loadGeoTiff, loadMbtilesPath, toggleTool, flyTo };
+  const setShallowWater = (metres) => {
+    saveNavSettings({ ...loadNavSettings(), shallowMarkM: metres });
+    document.dispatchEvent(new CustomEvent('nav-units-changed'));
+  };
+  window.seabathyTest = { app, features, loadGeoTiff, loadMbtilesPath, toggleTool, flyTo, setShallowWater };
   await features.init(app);
   showCoordinates();
   await app.style.rebuild();

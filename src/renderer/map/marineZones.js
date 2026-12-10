@@ -1,19 +1,20 @@
 // Marine park zones (Commonwealth and every state, from each authority's own zoning),
 // reef and island names, and boat ramps. Kept in step with the phone app's MarineZones.kt;
-// the data is built by testing/zones in the dev folder. This map has no fonts, so names
+// the data is built by the Android repo's tools/zones. Seasonal zones carry "from" and "to"
+// ("MM-DD", both days included) and are left out of season. This map has no fonts, so names
 // are drawn as small images, made when first needed.
-import * as maplibregl from 'maplibre-gl';
 import ZONES from '../data/zones.geojson';
 import PLACES from '../data/places.geojson';
 import RAMPS from '../data/ramps.geojson';
 import { prefs } from '../core.js';
 import { addImageResolver } from './imageResolver.js';
+import { closeMapInfo } from '../ui/mapInfo.js';
 
-export const ZONES_CREDIT = 'Marine park zones: DCCEEW, GBRMPA, Queensland Government, NSW DPI, SA DEW, WA DPIRD, CAPAD 2024 (CC BY)';
+export const ZONES_CREDIT = 'Marine park zones: DCCEEW, GBRMPA, Queensland Government, NSW DPI, SA DEW, WA DPIRD, the LIST (State of Tasmania), CAPAD 2024 (CC BY)';
 export const NAMES_CREDIT = 'Names: Geoscience Australia gazetteer, GBRMPA (CC BY 4.0)';
 export const RAMPS_CREDIT = 'Boat ramps: © OpenStreetMap contributors';
-export const NOT_OFFICIAL = 'A guide only, from government data that can lag behind changes. The official zoning map and rules '
-  + 'for the park are the law: check them before you fish.';
+export const NOT_OFFICIAL = 'A guide only, from government data as of November 2026 that can lag behind changes. The official zoning map and rules '
+  + 'for the park are the law: check them before you fish. Edges are simplified and can be about 10 m out.';
 
 export const ZoneMode = { OFF: 'OFF', NO_TAKE: 'NO_TAKE', ALL: 'ALL' };
 export const ZONE_MODE_LABELS = { OFF: 'Off', NO_TAKE: 'No-take zones only', ALL: 'All zones' };
@@ -21,24 +22,74 @@ export const ZONE_MODE_LABELS = { OFF: 'Off', NO_TAKE: 'No-take zones only', ALL
 const COLOURS = { nt: '#22C55E', lim: '#EAB308', gen: '#60A5FA' };
 const RANK = { nt: 3, lim: 2, gen: 1 };
 const TEXT = 'txt:';
+const EMPTY = { type: 'FeatureCollection', features: [] };
 
 const SOURCE_NAMES = {
   DCCEEW: 'Australian Marine Parks (DCCEEW)', GBRMPA: 'Great Barrier Reef Marine Park Authority',
   'Qld Gov': 'Queensland Government', 'NSW DPI': 'NSW DPI Fisheries', 'SA DEW': 'SA Department for Environment and Water',
-  'WA DPIRD': 'WA DPIRD fishing orders', CAPAD: 'CAPAD 2024 (park outline)',
+  'WA DPIRD': 'WA DPIRD fishing orders', 'TAS LIST': 'the LIST, State of Tasmania (marine reserves)', CAPAD: 'CAPAD 2024 (park outline)',
 };
 
-// q: n park, z official zone name, s waters, src authority, c class.
+/** Waters where CAPAD gives only the park outline, not its zoning. */
+const OUTLINE_ONLY = ['WA', 'NT', 'VIC', 'TAS'];
+
+// ---------------------------------------------------------------- seasonal zones
+// A season may run over the new year ("from" after "to"). The seasonal zones are in South Australia,
+// so the day is taken there. A season that can't be read counts as all year: the safe side.
+
+const MMDD = /^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const readable = (value) => typeof value === 'string' && MMDD.test(value);
+
+/** Today as "MM-DD" in Adelaide. */
+export function seasonToday(date = new Date()) {
+  const parts = {};
+  for (const part of new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Adelaide', month: '2-digit', day: '2-digit' }).formatToParts(date)) parts[part.type] = part.value;
+  return `${parts.month}-${parts.day}`;
+}
+
+/** Whether a zone with this season applies on [today]; true for no season or one that can't be read. */
+export function inSeason(from, to, today = seasonToday()) {
+  if (!readable(from) || !readable(to)) return true;
+  return from <= to ? today >= from && today <= to : today >= from || today <= to;
+}
+
+/** "1 Nov to 30 Apr", or null when there is no season that can be read. */
+export function seasonLabel(from, to) {
+  if (!readable(from) || !readable(to)) return null;
+  const day = (mmdd) => `${Number(mmdd.slice(3))} ${MONTHS[Number(mmdd.slice(0, 2)) - 1]}`;
+  return `${day(from)} to ${day(to)}`;
+}
+
+/**
+ * The same test as inSeason as a map layer filter, for [today]. "MM-DD" strings sort in date order,
+ * so plain string comparison works. Anything that isn't a 5-letter string counts as all year.
+ */
+export function seasonFilter(today) {
+  const from = ['get', 'from'];
+  const to = ['get', 'to'];
+  const unreadable = (value) => ['any', ['!=', ['typeof', value], 'string'], ['!=', ['length', ['to-string', value]], 5]];
+  const [f, t] = [['to-string', from], ['to-string', to]];
+  return ['any', unreadable(from), unreadable(to),
+    ['case', ['<=', f, t], ['all', ['<=', f, today], ['<=', today, t]], ['any', ['<=', f, today], ['<=', today, t]]]];
+}
+
+// q: n park, z official zone name, s waters, src authority, c class, from and to its season.
 export function describeZone(q) {
-  const title = q.c === 'nt' ? 'No-take zone' : q.c === 'lim' ? 'Limited fishing zone' : 'General use zone';
-  const restricted = /restricted access|preservation/i.test(q.z || '');
-  const what = q.c === 'nt'
-    ? `No-take zone: no fishing or collecting of any kind.${restricted ? ' Entry is also restricted.' : ''}`
-    : q.c === 'lim' ? "Limited fishing: some fishing is allowed, with limits on gear, methods or species. Check this zone's rules."
-      : 'Fishing allowed under the usual rules for the park.';
-  const where = [q.n, q.z, q.s === 'COM' ? 'Commonwealth waters' : q.s].filter(Boolean).join(' · ');
-  const from = q.src ? `Zoning from ${SOURCE_NAMES[q.src] || q.src}.` : null;
-  return { title, lines: [where, what, from, NOT_OFFICIAL, ZONES_CREDIT].filter(Boolean) };
+  const restricted = /restricted access|preservation|closed to public/i.test(q.z || '');
+  // A CAPAD park outline: the park's own zoning, sanctuary zones included, isn't in the data.
+  const outlineOnly = q.src === 'CAPAD' && OUTLINE_ONLY.includes(q.s);
+  const [badge, fishing] = q.c === 'nt' ? ['No-take zone', `No fishing or collecting of any kind.${restricted ? ' Entry is also restricted.' : ''}`]
+    : q.c === 'lim' ? ['Limited fishing', "Some fishing is allowed, with limits on gear, methods or species. Check this zone's rules."]
+      : ['General use', outlineOnly ? "Park outline: zoning isn't shown here and it may include sanctuary zones. Check the official zoning map."
+        : "May be allowed under the park's rules. Check the official rules."];
+  const season = seasonLabel(q.from, q.to);
+  return {
+    badge, colour: COLOURS[q.c] || COLOURS.gen, title: q.n || badge,
+    subtitle: [q.z, q.s === 'COM' ? 'Commonwealth waters' : q.s].filter(Boolean).join(' · '),
+    lines: [`Fishing: ${fishing}`, season && `Seasonal: applies ${season}`, q.src && `Zoning from: ${SOURCE_NAMES[q.src] || q.src}`],
+    fine: `${NOT_OFFICIAL} ${ZONES_CREDIT}`
+  };
 }
 
 /** A label as an image: "txt:<colour>~<text>", with a dark halo. ("|" is the buoy icons' separator.) */
@@ -89,13 +140,38 @@ function rampIcon() {
   return g.getImageData(0, 0, c.width, c.height);
 }
 
+/** The no-take zones in force today that reach into the box { west, south, east, north }: { name, rings }, for the plotter export. */
+export function noTakeZones(box) {
+  const today = seasonToday();
+  const reaches = (ring) => {
+    let [w, s, e, n] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [x, y] of ring) {
+      w = Math.min(w, x);
+      e = Math.max(e, x);
+      s = Math.min(s, y);
+      n = Math.max(n, y);
+    }
+    return e >= box.west && w <= box.east && n >= box.south && s <= box.north;
+  };
+  return ZONES.features.filter(({ properties: q }) => q.c === 'nt' && inSeason(q.from, q.to, today)).map(({ properties: q, geometry: g }) => ({
+    name: [...new Set([q.n, q.z].filter(Boolean))].join(' · '),
+    rings: (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).flat().filter(reaches)
+  })).filter((zone) => zone.rings.length);
+}
+
+/** The box round a click that counts as on a mark. */
+const around = (p) => [[p.x - 11, p.y - 11], [p.x + 11, p.y + 11]];
+
 export class MarineZones {
   constructor(map) {
     this.map = map;
     this.mode = ZoneMode[prefs.getString('zones_mode')] || ZoneMode.OFF;
     this.names = prefs.getBoolean('zones_names', false);
     this.ramps = prefs.getBoolean('zones_ramps', false);
-    this.popup = null;
+    this.day = '';
+    this.given = new Set();
+    // The seasonal zones come and go with the date, even when the app is left running.
+    setInterval(() => { if (this.day !== seasonToday()) this.apply(); }, 3_600_000);
     addImageResolver(map, (id) => {
       if (!id?.startsWith(TEXT)) return false;
       const { data, ratio } = textImage(id);
@@ -120,7 +196,8 @@ export class MarineZones {
   installAreas() {
     const map = this.map;
     if (map.getSource('zones-src')) return;
-    map.addSource('zones-src', { type: 'geojson', data: ZONES });
+    this.given.clear();
+    map.addSource('zones-src', { type: 'geojson', data: EMPTY });
     const colour = ['match', ['get', 'c'], 'nt', COLOURS.nt, 'lim', COLOURS.lim, COLOURS.gen];
     map.addLayer({ id: 'zones-fill', type: 'fill', source: 'zones-src',
       paint: { 'fill-color': colour, 'fill-opacity': ['match', ['get', 'c'], 'nt', 0.3, 'lim', 0.14, 0.07] } });
@@ -139,8 +216,8 @@ export class MarineZones {
   installPoints() {
     const map = this.map;
     if (map.getSource('places-src')) return;
-    map.addSource('places-src', { type: 'geojson', data: PLACES });
-    map.addSource('ramps-src', { type: 'geojson', data: RAMPS });
+    map.addSource('places-src', { type: 'geojson', data: EMPTY });
+    map.addSource('ramps-src', { type: 'geojson', data: EMPTY });
     if (!map.hasImage('ramp-icon')) map.addImage('ramp-icon', rampIcon(), { pixelRatio: 2 });
     const underwater = ['in', ['get', 'k'], ['literal', ['reef', 'shoal', 'bank', 'seamount']]];
     const label = { 'icon-image': ['concat', TEXT, ['case', underwater, '#7DD3FC', '#F1F5F9'], '~', ['get', 'n']],
@@ -156,8 +233,16 @@ export class MarineZones {
 
   apply() {
     const map = this.map;
+    // Each file is megabytes of shapes: the map only gets it once its layer is on.
+    for (const [id, data, on] of [['zones-src', ZONES, this.mode !== ZoneMode.OFF], ['places-src', PLACES, this.names], ['ramps-src', RAMPS, this.ramps]]) {
+      if (!on || this.given.has(id) || !map.getSource(id)) continue;
+      map.getSource(id).setData(data);
+      this.given.add(id);
+    }
     const vis = (on) => (on ? 'visible' : 'none');
-    const filter = this.mode === ZoneMode.NO_TAKE ? ['==', ['get', 'c'], 'nt'] : null;
+    this.day = seasonToday();
+    const season = seasonFilter(this.day);
+    const filter = this.mode === ZoneMode.NO_TAKE ? ['all', ['==', ['get', 'c'], 'nt'], season] : season;
     for (const id of ['zones-fill', 'zones-line', 'zones-label']) {
       if (!map.getLayer(id)) continue;
       map.setLayoutProperty(id, 'visibility', vis(this.mode !== ZoneMode.OFF));
@@ -165,47 +250,28 @@ export class MarineZones {
     }
     for (const id of ['places-label', 'places-label-numbered']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', vis(this.names));
     if (map.getLayer('ramps')) map.setLayoutProperty('ramps', 'visibility', vis(this.ramps));
-    if (!this.anyShown) this.popup?.remove();
+    if (!this.anyShown) closeMapInfo();
   }
 
-  /** Shows what's under a click: a ramp, the strictest zone, or a name. True when something was shown. */
-  click(lat, lng) {
-    if (!this.anyShown) return false;
-    const map = this.map;
-    const p = map.project([lng, lat]);
-    const box = [[p.x - 11, p.y - 11], [p.x + 11, p.y + 11]];
-    let title = null;
-    let lines = [];
-    const ramp = this.ramps && map.queryRenderedFeatures(box, { layers: ['ramps'] })[0];
+  /** A boat ramp or the strictest zone in force at screen point [p], or null. */
+  describe(p) {
+    const ramp = this.ramps && this.map.queryRenderedFeatures(around(p), { layers: ['ramps'] })[0];
     if (ramp) {
-      title = 'Boat ramp';
-      lines = [ramp.properties.n || 'Boat ramp', ramp.properties.fee && 'A fee applies.', 'From OpenStreetMap: check it’s open and suits your boat.'];
-    } else if (this.mode !== ZoneMode.OFF) {
-      const zone = map.queryRenderedFeatures(p, { layers: ['zones-fill'] }).sort((a, b) => (RANK[b.properties.c] || 0) - (RANK[a.properties.c] || 0))[0];
-      if (zone) ({ title, lines } = describeZone(zone.properties));
+      return {
+        badge: 'Boat ramp', colour: '#0284C7', title: ramp.properties.n || 'Boat ramp', lines: [ramp.properties.fee && 'A fee applies.'],
+        fine: `From OpenStreetMap: check it's open and suits your boat. ${RAMPS_CREDIT}`
+      };
     }
-    if (!title && this.names) {
-      const place = map.queryRenderedFeatures(box, { layers: ['places-label', 'places-label-numbered'] })[0];
-      if (place) {
-        const kind = (place.properties.k || '').replace(/^./, (x) => x.toUpperCase());
-        title = place.properties.n;
-        lines = [kind, NAMES_CREDIT];
-      }
-    }
-    if (!title) return false;
-    const content = document.createElement('div');
-    content.className = 'navmark-popup';
-    const b = document.createElement('b');
-    b.textContent = title;
-    content.append(b);
-    for (const line of lines) {
-      if (!line) continue;
-      const d = document.createElement('div');
-      d.textContent = line;
-      content.append(d);
-    }
-    this.popup?.remove();
-    this.popup = new maplibregl.Popup({ offset: 12, maxWidth: '300px' }).setLngLat([lng, lat]).setDOMContent(content).addTo(map);
-    return true;
+    if (this.mode === ZoneMode.OFF) return null;
+    const today = seasonToday();
+    const zone = this.map.queryRenderedFeatures(p, { layers: ['zones-fill'] }).map((f) => f.properties)
+      .filter((q) => inSeason(q.from, q.to, today)).sort((a, b) => (RANK[b.c] || 0) - (RANK[a.c] || 0))[0];
+    return zone ? describeZone(zone) : null;
+  }
+
+  /** The reef or island name at [p], or null. */
+  describeName(p) {
+    const place = this.names && this.map.queryRenderedFeatures(around(p), { layers: ['places-label', 'places-label-numbered'] })[0]?.properties;
+    return place ? { badge: (place.k || 'place').replace(/^./, (x) => x.toUpperCase()), colour: '#7DD3FC', title: place.n, fine: NAMES_CREDIT } : null;
   }
 }

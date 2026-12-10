@@ -4,7 +4,7 @@
 Your depth maps in 3D, tides, sea conditions and route planning, for Windows. Works anywhere in the world.</p>
 
 <p align="center">
-  <img alt="Version 1.1.7" src="https://img.shields.io/badge/version-1.1.7-0f766e">
+  <img alt="Version 1.1.8" src="https://img.shields.io/badge/version-1.1.8-0f766e">
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white">
   <img alt="Portable, no install" src="https://img.shields.io/badge/install-none%20(portable)-success">
   <img alt="GPL-3.0 licence" src="https://img.shields.io/badge/licence-GPL--3.0-blue">
@@ -15,7 +15,7 @@ Your depth maps in 3D, tides, sea conditions and route planning, for Windows. Wo
 
 SeaBathy Desktop is the [SeaBathy](https://github.com/SeaBathy/seabathy-android) Android
 app for Windows: the same chart, survey colours, 3D view, offline maps, sea conditions,
-tides, waypoints and route planning, laid out the same way. Open your depth surveys, spin
+tides, waypoints and route planning, laid out the same way. Download free depths or open your own, spin
 the seabed around in 3D with satellite imagery on top, and plan routes that show the least
 depth on every leg. One portable exe: no install, no account, no tracking.
 
@@ -41,8 +41,10 @@ depth on every leg. One portable exe: no install, no account, no tracking.
 |---|---|
 | 🗺️ **Your surveys, sharp** | Open GeoTIFF depth surveys (or drag them onto the window), coloured with the phone's palettes and relief shading, sharp to the file's full resolution. |
 | 🏝️ **3D seabed** | Any depth layer in 3D, with the height exaggerated from 0.5× to 100× so reefs and drop-offs stand out, satellite or your offline maps draped over it, contours, profiles and a sharper map as you zoom in. |
-| 🧭 **Route planning** | Click points on the chart for distance, time, ETA and fuel, with the least survey depth on every leg against your draft. |
-| 🌊 **Free depths anywhere** | Download seabed depths for the area on screen, anywhere in the world (GMRT). |
+| 🧭 **Route planning** | Click points on the chart for distance, time, ETA and fuel, with the least survey depth on every leg against your draft, as a guide. |
+| 🌊 **Free depths anywhere** | Draw a box and download its seabed depths: high detail for Australia, the USA, Canada, Europe, New Zealand and Pacific islands, and worldwide from GMRT. |
+| ✏️ **Make a chart** | Turn a depth layer into a chart with your own lines, colours, soundings and safety depth, and save a copy. |
+| 🎣 **Fishing tools** | Find holes, pinnacles and ledges in the depths, plan a drift over a mark, and put it all on your chartplotter's SD card. |
 | 🌡️ **Tides and sea conditions** | Tide charts, wind, waves, swell, currents, sea temperature and more, saved for offline use, in the units you choose. |
 | 📶 **Works offline** | Save satellite maps for any area as MBTiles, and take them to the phone app too. |
 
@@ -69,7 +71,7 @@ same terrain.
 
 ## Download and run
 
-1. Download **[`SeaBathy-Desktop-1.1.7.exe`](https://github.com/SeaBathy/seabathy-desktop/releases/download/v1.1.7/SeaBathy-Desktop-1.1.7.exe)** (or from
+1. Download **[`SeaBathy-Desktop-1.1.8.exe`](https://github.com/SeaBathy/seabathy-desktop/releases/download/v1.1.8/SeaBathy-Desktop-1.1.8.exe)** (or from
    the Releases page).
 2. Double-click it. There's nothing to install.
 3. The first time, Windows may say *"Windows protected your PC"*, because the exe isn't
@@ -89,7 +91,38 @@ palette and depth range; the presets (reef and shallows, inshore, coastal, offsh
 quick start.
 
 For Australian waters, [BathyPicker](https://github.com/SeaBathy/BathyPicker) makes a
-high-detail GeoTIFF of any area.
+high-detail GeoTIFF of any area, with more options than the built-in download.
+</details>
+
+<details>
+<summary><b>Get free seabed depths</b></summary>
+
+**☰ → Settings → Get seabed depths**, choose **High detail** or **Worldwide**, then drag a box on
+the chart. High detail uses the finest open depths there are for the box: Australia (IMAS, or
+AusSeabed and Geoscience Australia when IMAS can't be reached), the USA, Canada, Europe, New
+Zealand and some Pacific islands. The file is saved in `Documents\SeaBathy\Seabed` with a
+`_sources.txt` beside it that names where the depths came from.
+</details>
+
+<details>
+<summary><b>Make a chart from a depth layer</b></summary>
+
+Click **Make a chart** on a depth layer. Choose the colours, how far apart the lines are, which
+are bold, the soundings, a safety depth and a band of depths to highlight. The chart is drawn on
+your PC from every depth in the file, and gets finer as you zoom in. **Chart settings** changes it,
+and **Save a copy** writes its lines and soundings as GeoJSON. Not for navigation.
+</details>
+
+<details>
+<summary><b>Find structure, plan a drift, export to a plotter</b></summary>
+
+- **Structure** on a depth layer lists the holes, pinnacles, ledges and the like it finds in the
+  depths. Click one to go there, and save it as a waypoint. It's an automatic guess: check each
+  mark on your sounder.
+- **Settings → Drift planner** works out where to start so the wind and current carry you over a
+  mark, from the sea conditions you've saved.
+- **Settings → Export for a chartplotter** saves the waypoints, structure marks, contours and
+  no-take zone edges on screen as a GPX file for a plotter's SD card.
 </details>
 
 <details>
@@ -110,7 +143,9 @@ Click **3D view** on a depth layer. Drag to rotate, right-drag to pan, scroll to
 
 Click the route tool, then click the chart (or waypoints) to add points. **Legs** lists each
 leg's bearing, distance, time, fuel and the least survey depth against your draft plus safety
-margin. Save, reverse, rename, and export as GPX. `Backspace` takes back the last point.
+margin, as a guide. With tides saved nearby, the **tide window** shows when there's enough water
+over the shallowest part. Save, reverse, rename, and export as GPX. `Backspace` takes back the last
+point.
 </details>
 
 <details>
@@ -123,13 +158,16 @@ or plotter.
 </details>
 
 <details>
-<summary><b>Marine park zones, reef names and boat ramps</b></summary>
+<summary><b>Marine park zones, wrecks, reefs and boat ramps (Australia)</b></summary>
 
 Use the **Zones**, **Names** and **Ramps** switches at the top of the side panel (or Settings).
 Zones cover every Australian marine park, from each authority's official zoning: no-take in
 green, limited fishing in yellow, general use in blue; show all or only the no-take ones, and
 click a zone for its official name and what's allowed. A guide
 only: the official zoning map is the law.
+
+**Settings → Australia** also has shipwrecks, artificial reefs, shark control gear, fishing
+closures (with their dates) and the NSW seabed reefs. Click one for its details.
 </details>
 
 <details>
@@ -146,8 +184,11 @@ or Google Drive folder works) to keep the newest five there.
 Move the map to the area and use **Offline maps → Download the area on screen**. Files go to
 `Documents\SeaBathy\OfflineDownloads` as MBTiles, which the phone app opens too. The built-in
 satellite map is Sentinel-2 cloudless by EOX, free for non-commercial use under CC BY-NC-SA 4.0
-with its credit. SeaBathy saves only small areas of it (up to 30,000 tiles each) for personal
-offline use, at a gentle pace.
+with its credit. SeaBathy saves only small areas of it (its own limit is 30,000 tiles each) for
+personal offline use, at a gentle pace.
+
+Map links you add can be saved too, if their terms allow it. OpenStreetMap, OpenTopoMap and the
+Copernicus depths are online only.
 </details>
 
 <details>
@@ -158,8 +199,9 @@ sand and channels, but soft up close. For more detail you can add any online sat
 that gives an XYZ tile link (a web address with `{z}`, `{x}` and `{y}` in it) under
 **Settings → Online map layers → Your own tile link**. Some providers have sub-metre imagery of most
 coastlines. Those services are run by their owners under their own terms, which usually limit
-how they may be used and whether they may be saved offline, so check before you save one. SeaBathy shows the provider's credit with any map you add and can save any
-of them offline: what you add and download, and keeping to each provider's terms, is up to you.
+how they may be used and whether they may be saved offline, so check before you save one.
+SeaBathy shows the credit you type with any map you add. What you add and save, and keeping to
+each provider's terms, is up to you.
 If a server refuses downloads, SeaBathy stops rather than keep asking, and suggests a service
 that gives you your own key.
 </details>
@@ -168,11 +210,12 @@ that gives you your own key.
 <summary><b>Tides and sea conditions</b></summary>
 
 Click the **Tides** chip to search a place and see the chart for the next day and a half,
-then save months ahead. Click **Sea conditions** to download a spot or area and show wind,
-current, waves, swell, sea temperature, temperature breaks, chlorophyll, sea level, salinity or
-the temperature at a depth you choose, with flow lines and a time slider. The values box shows
-surface readings, the temperature at your chosen depth, then salinity and sea level; click a line
-to show that layer. Units are in the route and boat settings.
+then save months ahead. Near a Queensland tide station the heights are Maritime Safety
+Queensland's official predictions; everywhere else they are modelled, and the app says which. Click **Sea conditions** to download a spot or area and show wind,
+current, waves, swell, sea temperature, temperature breaks, chlorophyll, sea level, water clarity,
+salinity or the temperature at a depth you choose, with flow lines and a time slider. Click a line
+of the values box to show its map; the sea and water lines step through theirs (it says "1 of 2").
+Water clarity is a rough visibility worked out from satellite pictures. Units are in the route and boat settings.
 </details>
 
 ## All features
@@ -183,7 +226,11 @@ to show that layer. Units are in the route and boat settings.
 - Dark and street basemaps (OpenFreeMap), your own XYZ basemap or none; an offline fallback
 - GeoTIFF depth surveys and imagery, sharp to full resolution as you zoom in; big files read in windows, internal overviews used
 - MBTiles charts (raster or contour vector) and online XYZ layers, with order, opacity, visibility and quality
-- Depth at the crosshair as you pan; seven palettes, depth range by hand or auto-fit, relief shading
+- Depth at the crosshair as you pan; seven palettes, depth range by hand or auto-fit, relief shading, colour by slope
+- Contour lines on the chart, and water shallower than you choose marked red
+- Make a chart: your own lines, colours, soundings, safety depth and highlighted band
+- Ready-made maps: Sentinel-2 satellite, the Australian coast at low and high tide, satellite-estimated shallow depths, NASA's daily true colour
+- Scale bar, latitude and longitude grid, and positions in the format you choose
 </details>
 
 <details>
@@ -203,9 +250,11 @@ to show that layer. Units are in the route and boat settings.
 - Routes with distance, time, ETA, fuel, and per-leg bearing and least depth against draft plus margin
 - Boat and units: distance, speed, depth, fuel, tide height, wind (incl. Beaufort), waves, current, °C or °F
 - GPX import and export of waypoints and routes
-- Free seabed depths anywhere (GMRT); NASA's daily true colour picture; a latitude and longitude grid
-- Tides with highs, lows, night and heights above LAT, saved offline
-- Sea conditions worldwide, saved offline, with flow lines, a time slider and values at the crosshair; temperature at a depth you choose (10 to 300 m)
+- Free seabed depths for a box you draw: high detail where there is some, worldwide from GMRT
+- Find structure, drift planner, and export to a chartplotter's SD card
+- Marine park zones, reef names, boat ramps, wrecks, artificial reefs, shark gear and fishing closures (Australia)
+- Tides with highs, lows, night and heights above LAT, saved offline; official predictions near Queensland stations; a tide window for routes
+- Sea conditions worldwide, saved offline, with flow lines, a time slider and values at the crosshair; water clarity; temperature at a depth you choose (10 to 300 m)
 </details>
 
 The parts of the phone app that need the boat's GPS (follow me, tracks, navigating a route,
@@ -215,20 +264,23 @@ anchor and depth alarms) are left out of the desktop version.
 
 SeaBathy Desktop has no accounts, ads or analytics, and sends nothing to this project. When
 you use an online map or data service, your PC asks that service directly, so it sees your
-IP address and the area you asked for. Surveys, waypoints and routes stay on your PC. The
-debug log is only shared if you share it.
+IP address and the area you asked for. Those services are listed in
+[DATA_ATTRIBUTION.md](DATA_ATTRIBUTION.md), and the [privacy policy](https://seabathy.com/privacy)
+says what each one gets. Suggested place names come from a list inside the app, so your spots
+aren't sent anywhere to be named. Surveys, waypoints and routes stay on your PC. The debug log is
+only shared if you share it.
 
 **Offline downloads:** the built-in satellite map is Sentinel-2 cloudless by EOX, free for
 non-commercial use under CC BY-NC-SA 4.0 with its credit; SeaBathy saves only small areas of it
-for personal offline use, at a gentle pace. You can also download from any other map or link; that's your choice and your
-responsibility under that provider's terms. Nothing is hosted or redistributed by this
-project.
+for personal offline use, at a gentle pace. You can also save a map link you add, where its
+provider allows it: keeping to that provider's terms is your responsibility. Nothing is hosted or
+redistributed by this project.
 
 ## Credits and licence
 
 - **Code:** GNU GPL-3.0, see [LICENSE](LICENSE): free to use, change and share; anyone who shares a copy or a changed version must keep it free and open source under the same licence.
 - **Libraries:** [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Full licence texts are in the app under Settings → Licences and credits.
-- **Maps and data:** each map's credit is shown on screen while it's shown. Every source, its credit and its terms: [DATA_ATTRIBUTION.md](DATA_ATTRIBUTION.md).
+- **Maps and data:** each map's credit is shown on screen while it's shown, and on saved 3D pictures. Every source, its credit and its terms: [DATA_ATTRIBUTION.md](DATA_ATTRIBUTION.md).
 - **Building from source and testing:** [DEVELOPMENT.md](DEVELOPMENT.md).
 - **Changes:** [CHANGELOG.md](CHANGELOG.md).
 
@@ -236,5 +288,5 @@ Also from SeaBathy: the [Android app](https://github.com/SeaBathy/seabathy-andro
 [BathyPicker](https://github.com/SeaBathy/BathyPicker) and
 [AT5 Chart Maker](https://github.com/SeaBathy/AT5-Chart-Maker).
 
-Screenshots use IMAS bathymetry (CC BY 4.0) of Hardy and Heart Reefs made with BathyPicker, and
-Sentinel-2 cloudless by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2024, CC BY-NC-SA 4.0).
+Screenshots use IMAS bathymetry (Flukes 2026, CC BY 4.0) of Hardy and Heart Reefs made with BathyPicker, and
+EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024), CC BY-NC-SA 4.0.

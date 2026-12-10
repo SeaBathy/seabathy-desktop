@@ -248,7 +248,9 @@ export const DEFAULT_NAV_SETTINGS = {
   fuelOnBoardLitres: 0.0,
   reservePercent: 20.0,
   draftM: 1.0,
-  safetyMarginM: 1.0
+  safetyMarginM: 1.0,
+  // Water shallower than this is marked red on every depth layer; 0 for no mark.
+  shallowMarkM: 0.0
 };
 
 export const MAX_CRUISE_KN = 100.0;
@@ -298,7 +300,8 @@ export function loadNavSettings() {
     fuelOnBoardLitres: num('nav_on_board_l', d.fuelOnBoardLitres),
     reservePercent: num('nav_reserve_pct', d.reservePercent),
     draftM: num('nav_draft_m', d.draftM),
-    safetyMarginM: num('nav_safety_m', d.safetyMarginM)
+    safetyMarginM: num('nav_safety_m', d.safetyMarginM),
+    shallowMarkM: num('nav_shallow_mark_m', d.shallowMarkM)
   };
 }
 
@@ -320,4 +323,5 @@ export function saveNavSettings(s) {
   prefs.put('nav_reserve_pct', String(s.reservePercent));
   prefs.put('nav_draft_m', String(s.draftM));
   prefs.put('nav_safety_m', String(s.safetyMarginM));
+  prefs.put('nav_shallow_mark_m', String(s.shallowMarkM));
 }

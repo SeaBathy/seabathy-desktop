@@ -1,6 +1,6 @@
 // Sea conditions for fishing, as on the phone (conditions/ConditionsFeature.kt):
 // currents (tidal flow included), waves, swell and wind forecast hourly for
-// up to 8 days, plus satellite sea temperature and chlorophyll. Downloaded
+// up to 8 days, plus satellite sea temperature, chlorophyll and the like. Downloaded
 // and saved, so it works offline. Shown as a colour layer and moving lines
 // over the chart, a time slider, and a values box. A PC has no GPS, so the
 // spot is one picked on the map.
@@ -8,7 +8,7 @@
 import { prefs, toast, log, logError, isOnline } from '../core.js';
 import { el, body, sectionHeader, caption, row, addRow, input, showPanel, showChoicePanel, confirm } from '../ui/panels.js';
 import { NavFormat, loadNavSettings, SeaSpeedUnit, seaSpeed } from '../nav/units.js';
-import { ForecastField as F, HOUR_MS, GeoGrid, ConditionsArea, SatelliteKind, MAX_AGE_MS, MAX_LAT, MAX_LNG, DEFAULT_BELOW_DEPTH_M, needsUpdate, newestCovering, toRemove } from '../conditions/data.js';
+import { ForecastField as F, HOUR_MS, GeoGrid, ConditionsArea, SatelliteKind, MAX_AGE_MS, MAX_LAT, MAX_LNG, DEFAULT_BELOW_DEPTH_M, needsUpdate, newestCovering, toRemove, visibilityMetres } from '../conditions/data.js';
 import * as client from '../conditions/client.js';
 import { ConditionsStore } from '../conditions/store.js';
 import { ColourChoice, COLOUR_CHOICES, ArrowChoice, resolveArrow, DirectionStyle, DIRECTION_STYLES, ColourScale, renderPicture } from '../conditions/picture.js';
@@ -87,8 +87,10 @@ const ROW_ORDER = ['Wind', 'Current', 'Waves', 'Swell', 'Sea', 'Depth', 'Water',
 const MAP_CHOICES = [
   ColourChoice.WIND, ColourChoice.CURRENT, ColourChoice.WAVES, ColourChoice.SWELL,
   ColourChoice.SEA_TEMP_SATELLITE, ColourChoice.SEA_TEMP_BREAKS, ColourChoice.TEMP_BELOW,
-  ColourChoice.CHLOROPHYLL, ColourChoice.SEA_LEVEL, ColourChoice.SALINITY
+  ColourChoice.CHLOROPHYLL, ColourChoice.SEA_LEVEL, ColourChoice.WATER_CLARITY, ColourChoice.SALINITY
 ];
+/** Several days' pictures together, as clouds leave gaps in each. */
+const BLENDED = new Set([ColourChoice.CHLOROPHYLL, ColourChoice.WATER_CLARITY]);
 /** The area kept round the spot has this id, so each update replaces it. */
 export const SPOT_ID = 'spot';
 const SPOT_NAME = 'My spot';
@@ -214,14 +216,18 @@ export function values(a, lat, lng, time, format) {
       wave(f, 'Swell', F.SWELL_HEIGHT, F.SWELL_PERIOD, F.SWELL_U, F.SWELL_V, lat, lng, time, format, masked)
     ]) if (w) out.push(w);
   }
-  const water = [];
+  // A line of several maps' readings, in the order a click on it steps through them (mapsOfRow).
+  const line = (row, parts) => {
+    const found = parts.filter(([, value]) => Number.isFinite(value)).map(([choice, , text]) => ({ choice, text }));
+    if (found.length) out.push({ towardsDegrees: null, text: capital(found.map((p) => p.text).join(' · ')), row, parts: found });
+  };
   const satTemp = a.satellites.SEA_TEMP?.sample(lat, lng);
-  const modelTemp = f?.sample(F.SEA_TEMP, lat, lng, time, masked);
-  if (Number.isFinite(satTemp)) water.push(`Surface temp ${format.temperature(satTemp)}`);
-  else if (Number.isFinite(modelTemp)) water.push(`Surface temp ${format.temperature(modelTemp)}`);
-  const chl = a.satellites.CHLOROPHYLL?.sample(lat, lng);
-  if (Number.isFinite(chl) && a.isSea(lat, lng) !== false) water.push(`chlorophyll ${chl < 1 ? chl.toFixed(2) : chl.toFixed(1)} mg/m³`);
-  if (water.length) out.push({ towardsDegrees: null, text: water.join(' · '), row: 'Sea' });
+  const temp = Number.isFinite(satTemp) ? satTemp : f?.sample(F.SEA_TEMP, lat, lng, time, masked);
+  const chl = a.isSea(lat, lng) === false ? NaN : a.satellites.CHLOROPHYLL?.sample(lat, lng);
+  line('Sea', [
+    [ColourChoice.SEA_TEMP_SATELLITE, temp, `surface temp ${format.temperature(temp)}`],
+    [ColourChoice.CHLOROPHYLL, chl, `chlorophyll ${chl < 1 ? chl.toFixed(2) : chl?.toFixed(1)} mg/m³`]
+  ]);
 
   // The coarser layers: one line, as they change slowly.
   if (a.isSea(lat, lng) !== false) {
@@ -232,12 +238,14 @@ export function values(a, lat, lng, time, format) {
     };
     const below = coarse('TEMP_BELOW');
     if (Number.isFinite(below)) out.push({ towardsDegrees: null, text: `Sea temp ${format.depth(a.belowDepthM)} down ${format.temperature(below)}`, row: 'Depth' });
-    const surface = [];
-    const salinity = coarse('SALINITY');
-    if (Number.isFinite(salinity)) surface.push(`Salinity ${salinity.toFixed(1)}`);
     const level = coarse('SEA_LEVEL');
-    if (Number.isFinite(level)) surface.push(`sea level ${format.seaLevelVsAverage(level)}`);
-    if (surface.length) { const text = surface.join(' · '); out.push({ towardsDegrees: null, text: text[0].toUpperCase() + text.slice(1), row: 'Water' }); }
+    const visibility = visibilityMetres(coarse('WATER_CLARITY'));
+    const salinity = coarse('SALINITY');
+    line('Water', [
+      [ColourChoice.SEA_LEVEL, level, `sea level ${format.seaLevelVsAverage(level)}`],
+      [ColourChoice.WATER_CLARITY, visibility, `visibility about ${visibilityText(visibility, format)} (estimate)`],
+      [ColourChoice.SALINITY, salinity, `salinity ${salinity.toFixed(1)}`]
+    ]);
   }
 
   // Worked out here, not downloaded.
@@ -250,25 +258,42 @@ export function values(a, lat, lng, time, format) {
   return out;
 }
 
+const capital = (text) => text[0].toUpperCase() + text.slice(1);
+
+/** A visibility in whole metres (or the depth unit's), or to a tenth when under 3 m. */
+export const visibilityText = (metres, format) => format.depth(metres >= 3 ? Math.round(metres) : metres).replace('.0 ', ' ');
+
 /** Which row a values-box line is ('Wind', 'Sea', 'Depth', 'Water'...): its own, or its first word. */
 const rowOf = (value) => value.row || value.text.split(' ')[0];
 
 const rowNameOf = (layer) => ({
   WIND: 'Wind', CURRENT: 'Current', WAVES: 'Waves', SWELL: 'Swell',
   SEA_TEMP_SATELLITE: 'Sea', SEA_TEMP_BREAKS: 'Sea', SEA_TEMP_FORECAST: 'Sea', CHLOROPHYLL: 'Sea',
-  TEMP_BELOW: 'Depth', SEA_LEVEL: 'Water', SALINITY: 'Water'
+  TEMP_BELOW: 'Depth', SEA_LEVEL: 'Water', WATER_CLARITY: 'Water', SALINITY: 'Water'
 }[layer.name] || null);
 
-const layerOfRow = (name, a, showing = null) => {
-  // Keeps the layer showing when it's one of this line's.
-  if (name === 'Water' && showing && rowNameOf(showing) === 'Water' && a.satellites[showing.satellite?.name]) return showing;
-  return ({
-    Wind: ColourChoice.WIND, Current: ColourChoice.CURRENT, Waves: ColourChoice.WAVES, Swell: ColourChoice.SWELL,
-    Sea: a.satellites.SEA_TEMP ? ColourChoice.SEA_TEMP_SATELLITE : ColourChoice.SEA_TEMP_FORECAST,
-    Depth: ColourChoice.TEMP_BELOW,
-    Water: a.satellites.SEA_LEVEL ? ColourChoice.SEA_LEVEL : ColourChoice.SALINITY
-  }[name] || null);
-};
+/**
+ * The maps a line of the box steps through, of those the area has: clicked again it shows the next, and
+ * after the last it hides. The Sea line: sea temperature, then chlorophyll. The Water line: sea level,
+ * water clarity, then salinity.
+ */
+export const mapsOfRow = (name, a) => ({
+  Wind: [ColourChoice.WIND], Current: [ColourChoice.CURRENT], Waves: [ColourChoice.WAVES], Swell: [ColourChoice.SWELL], Depth: [ColourChoice.TEMP_BELOW],
+  Sea: [a.satellites.SEA_TEMP ? ColourChoice.SEA_TEMP_SATELLITE : ColourChoice.SEA_TEMP_FORECAST, ColourChoice.CHLOROPHYLL],
+  Water: [ColourChoice.SEA_LEVEL, ColourChoice.WATER_CLARITY, ColourChoice.SALINITY]
+}[name] || []).filter((choice) => !choice.satellite || a.satellites[choice.satellite.name]);
+
+/** Where [showing] is among a line's [maps] (any sea temperature map is the temperature's step), or -1. */
+export const stepOf = (maps, showing) => maps.findIndex((m) => m === showing
+  || (rowNameOf(m) === 'Sea' && rowNameOf(showing) === 'Sea' && m !== ColourChoice.CHLOROPHYLL && showing !== ColourChoice.CHLOROPHYLL));
+
+/** A line's words while [showing] is its map: that map's reading alone, with "1 of 3" when there are more. */
+export function readingText(value, maps, showing) {
+  const step = stepOf(maps, showing);
+  if (step < 0 || !value.parts) return value.text;
+  const part = value.parts.find((p) => stepOf([p.choice], maps[step]) === 0);
+  return `${part ? capital(part.text) : `${maps[step].satellite.label}: no reading here`}${maps.length > 1 ? ` · ${step + 1} of ${maps.length}` : ''}`;
+}
 
 /** A white arrow with a dark edge, pointing up (north). */
 function arrowCanvas(size = 30) {
@@ -428,7 +453,7 @@ export function create(app) {
   boxWarning.hidden = true;
   const arrowUrl = arrowCanvas(36).toDataURL();
   const boxRows = Array.from({ length: BOX_ROWS }, () => {
-    const r = { layer: null, from: null };
+    const r = { maps: [], from: null };
     r.arrow = el('img', 'cond-row-arrow');
     r.arrow.src = arrowUrl;
     r.text = el('span', 'cond-row-text');
@@ -436,7 +461,10 @@ export function create(app) {
     r.view.append(r.arrow, r.text);
     r.view.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (r.layer) toggleLayer(r.layer, r.from);
+      if (!r.maps.length) return;
+      const step = shown && r.from === area ? stepOf(r.maps, colour) : -1;
+      if (step === r.maps.length - 1) setShown(false);
+      else toggleLayer(r.maps[step + 1], r.from);
     });
     r.highlight = (on) => r.view.classList.toggle('active', on);
     return r;
@@ -532,6 +560,11 @@ export function create(app) {
         const sat = a.satellites[choice.satellite.name];
         if (!sat) return null;
         raw = (lat, lng) => sat.sample(lat, lng);
+        break;
+      }
+      case ColourChoice.WATER_CLARITY: {
+        const sat = a.satellites.WATER_CLARITY;
+        raw = sat && ((lat, lng) => visibilityMetres(sat.sample(lat, lng)));
         break;
       }
       case ColourChoice.SEA_TEMP_BREAKS: {
@@ -744,6 +777,7 @@ export function create(app) {
       case ColourChoice.CHLOROPHYLL: return `${value < 1 ? value.toFixed(2) : value.toFixed(1)} mg/m³`;
       case ColourChoice.SEA_LEVEL: return new NavFormat(u).seaLevel(value);
       case ColourChoice.SALINITY: return `${value.toFixed(1)} PSU`;
+      case ColourChoice.WATER_CLARITY: return visibilityText(value, new NavFormat(u));
       default: return '';
     }
   }
@@ -765,8 +799,8 @@ export function create(app) {
     if (colour.satellite && !satellite) whenText = `No ${colour.satellite.label.toLowerCase()} saved here: update the area`;
     else if (colour.forecast && !forecast) whenText = 'No forecast saved for this area';
     else if (usesForecast && time > forecast.endMillis + HOUR_MS) whenText = `The forecast ran out ${day(forecast.endMillis)}: update it`;
-    else if (usesForecast) whenText = clock(time) + (live ? ' (now)' : '') + (satellite ? ` · ${source} ${day(satellite.dateMillis)}` : '');
-    else if (satellite) whenText = `${source}, ${day(satellite.dateMillis)}`;
+    else if (usesForecast) whenText = clock(time) + (live ? ' (now)' : '') + (satellite ? ` · ${source} ${BLENDED.has(colour) ? '5 days to ' : ''}${day(satellite.dateMillis)}` : '');
+    else if (satellite) whenText = `${source}, ${BLENDED.has(colour) ? '5 days to ' : ''}${day(satellite.dateMillis)}`;
     cardTitle.textContent = whenText ? `${what}\n${whenText}` : `${what} — ${a.name}`;
     showWarning(cardWarning, a);
 
@@ -880,10 +914,11 @@ export function create(app) {
         return;
       }
       r.view.hidden = false;
-      r.text.textContent = value.text;
-      r.layer = layerOfRow(rowOf(value), a, colour);
+      r.maps = mapsOfRow(rowOf(value), a);
       r.from = a;
-      r.highlight(shown && r.layer && (r.layer === colour || (colour === ColourChoice.CHLOROPHYLL && r.layer.satellite)));
+      const showing = shown && a === shownArea && stepOf(r.maps, colour) >= 0;
+      r.text.textContent = showing ? readingText(value, r.maps, colour) : value.text;
+      r.highlight(showing);
       if (value.towardsDegrees === null) {
         r.arrow.style.visibility = 'hidden';
       } else {
@@ -1055,7 +1090,7 @@ export function create(app) {
 
   function fill(content) {
     content.replaceChildren();
-    content.append(caption('Wind, waves, swell and currents (tidal flow included) for up to 8 days, plus sea temperature and its breaks, chlorophyll, sea level and salinity from satellites, and temperature at depth from an ocean model. Worldwide, and saved on this computer for use offline.', 8));
+    content.append(caption('Wind, waves, swell and currents (tidal flow included) for up to 8 days, plus sea temperature and its breaks, chlorophyll, sea level, salinity and water clarity from satellites, and temperature at depth from an ocean model. Worldwide, and saved on this computer for use offline.', 8));
     const summaries = store.cachedSummaries() || [];
     addRow(content, row('Show on the map', shown ? colour.label : 'Off', () => {
       showChoicePanel('Show on the map', ['Off', ...MAP_CHOICES.map((c) => c.label)], shown ? MAP_CHOICES.indexOf(colour) + 1 : 0, (i) => {
@@ -1065,7 +1100,7 @@ export function create(app) {
         refreshDialog();
       });
     }));
-    content.append(caption('Or click a line in the box on the chart. Each shows its own direction lines; sea temperature and chlorophyll show the current\'s. Temperature breaks are where warm and cold water meet, often where fish gather.', 0));
+    content.append(caption('Or click a line in the box on the chart. The Sea and Water lines step through their maps (it says "1 of 2"), and after the last a click hides them. Each shows its own direction lines; sea temperature and chlorophyll show the current\'s. Temperature breaks are where warm and cold water meet, often where fish gather.', 0));
 
     content.append(sectionHeader('SPOT'));
     addRow(content, row('Spot', spotLabel(), startPicking));
@@ -1172,13 +1207,14 @@ export function create(app) {
         refreshDialog();
       });
     }));
-    addRow(content, row('Satellite sea maps', withSatellite ? 'Yes: sea temp, temp breaks, chlorophyll, sea level, salinity (2 to 5 days old)' : 'No: forecast only', () => {
+    addRow(content, row('Satellite sea maps', withSatellite ? 'Yes: sea temp, temp breaks, chlorophyll, sea level, salinity, water clarity (2 to 5 days old)' : 'No: forecast only', () => {
       withSatellite = !withSatellite;
       prefs.put(KEY_SATELLITE, withSatellite);
       refreshDialog();
     }));
     if (status) content.append(caption(status, 2));
     content.append(caption("Forecast model points are about 8 km apart, so it's less accurate close to shore and in channels.", 8));
+    content.append(caption('Check the official marine forecast and warnings before you go.', 4));
   }
 
   // Temperature lines, target band and eddy outlines -------------------------------
@@ -1744,12 +1780,25 @@ export function create(app) {
   return {
     name: 'conditions',
     showDialog,
+    rescan: () => store.rescan(),
+    /** The newest saved forecast that covers a spot, or null. */
+    async forecastAt(lat, lng) {
+      for (const s of await store.summaries()) {
+        if (!s.forecastUntilMillis || lat < s.south || lat > s.north || lng < s.west || lng > s.east) continue;
+        const saved = await store.load(s.id);
+        if (saved?.forecast) return saved.forecast;
+      }
+      return null;
+    },
+    /** What is drawn now, for the plotter export: the map's lines, and the temperature breaks when they are the colours. */
+    shownForExport: () => (area && shown ? { lines: contourShown?.data || null, breaks: colour === ColourChoice.SEA_TEMP_BREAKS ? area.breaks : null } : null),
     credits() {
       const a = area;
       if (!a || !shown) return [];
       const sources = [];
-      if (a.forecast) sources.push('Open-Meteo (CC BY 4.0): Copernicus Marine, Météo-France, ECMWF, DWD, NOAA');
+      if (a.forecast) sources.push('Weather data by Open-Meteo.com (CC BY 4.0): Copernicus Marine, Météo-France, ECMWF, DWD, NOAA');
       if (Object.keys(a.satellites).some((k) => k !== 'TEMP_BELOW')) sources.push('NOAA CoastWatch');
+      if (a.satellites.WATER_CLARITY || a.satellites.CHLOROPHYLL) sources.push('NASA Ocean Biology (Aqua MODIS)');
       if (a.satellites.SEA_TEMP) sources.push('NASA JPL MUR');
       if (a.satellites.SEA_LEVEL || a.satellites.CHLOROPHYLL) sources.push('contains modified Copernicus Sentinel data');
       if (a.satellites.SEA_LEVEL) sources.push('AVISO+');

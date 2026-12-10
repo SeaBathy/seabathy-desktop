@@ -12,8 +12,10 @@ import { prefs, toast, api, logError, uuid } from '../core.js';
 import { el } from '../ui/panels.js';
 import { xyzValidationError } from '../settings/presets.js';
 import { features } from '../features.js';
-import { paletteById, colorAt, normalised } from '../geotiff/depth.js';
-import { formatDdm } from '../util/coords.js';
+import { noOfflineReason } from './maps.js';
+import { paletteById, colorAt, normalised, getShallowMark } from '../geotiff/depth.js';
+import { EOX_CREDIT, currentCredit, linked } from '../ui/creditLine.js';
+import { formatPosition } from '../util/coords.js';
 
 const $ = (id) => document.getElementById(id);
 const CONTOUR_STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
@@ -21,17 +23,17 @@ const CONTOUR_STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
 // non-commercial use under CC BY-NC-SA 4.0 with its credit. SeaBathy saves only small
 // areas of it (see maps.js) for personal offline use, at a gentle pace. Other maps, under
 // your own terms with their providers, go in with "Add a map link".
-const SENTINEL2_CREDIT = 'Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)';
 const DEFAULT_DRAPES = [
   // Sentinel-2 is 10 m imagery: zoom 14 is its full detail.
   { id: 'sentinel2', label: 'Sentinel-2 satellite (EOX)', colour: '#0e7490', group: 'default',
-    tiles: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg', maxzoom: 14, attribution: SENTINEL2_CREDIT }
+    tiles: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg', maxzoom: 14, attribution: EOX_CREDIT }
 ];
 /**
- * Whether "Save this area offline" is offered for a Map list entry: any online map. What is
- * saved, and from where, is the user's choice; following each provider's terms is up to them.
+ * Whether "Save this area offline" is offered for a Map list entry: an online map, unless its
+ * server's rules forbid saving (maps.js). What is saved, and from where, is the user's choice;
+ * following each provider's terms is up to them.
  */
-const isSavable = (d) => Boolean(d && d.tiles && !d.offline);
+const isSavable = (d) => Boolean(d && d.tiles && !d.offline && !noOfflineReason(d.tiles));
 const DEPTH_CHOICE = { id: 'depth', label: 'Depth colours', sub: 'The survey coloured by depth, no map', swatch: '◐', colour: '#0e7490', group: 'default' };
 const DRAPE_GROUPS = [['default', 'DEFAULT'], ['layer', 'YOUR LAYERS'], ['custom', 'CUSTOM']];
 const CUSTOM_KEY = 'terrain_custom_drapes';
@@ -96,7 +98,7 @@ export function create(app) {
         }
         const ll = gridToLonLat(model, hit.col, hit.row);
         const slope = terrain.slopeAt(hit.col, hit.row);
-        $('terrain-status').textContent = `${ll ? formatDdm(ll.lat, ll.lng) : ''}   ${depthText(hit.depth)}${slope === null ? '' : ` · slope ${slope.toFixed(slope < 10 ? 1 : 0)}°`}`;
+        $('terrain-status').textContent = `${ll ? formatPosition(ll.lat, ll.lng) : ''}   ${depthText(hit.depth)}${slope === null ? '' : ` · slope ${slope.toFixed(slope < 10 ? 1 : 0)}°`}`;
       },
       onPick: (hit) => {
         const ll = gridToLonLat(model, hit.col, hit.row);
@@ -118,6 +120,7 @@ export function create(app) {
     t.setSeaSurface(s.sea);
     t.setAutoRotate($('auto-rotate').checked);
     t.setColorMode(s.colorMode, s.slopeMax);
+    t.setShallowMark(getShallowMark());
     t.setContourInterval(contourMetres());
     if (model) t.setPalette(lutFor(layer.ramp), rampMin, rampMax);
   }
@@ -364,19 +367,25 @@ export function create(app) {
     showCredits();
   }
 
-  /** The chosen map's credit, on screen in 3D as the providers ask (the chart's credit line is hidden here). */
-  function showCredits() {
+  /** The depths' credit and the chosen map's, on screen in 3D and on its pictures as their makers ask. */
+  function credits() {
     const drape = currentDrape();
     const parts = [];
+    if (layer?.attribution) parts.push(layer.attribution);
     if (drape) {
       let host = drape.label;
       try {
         host = new URL(drape.tiles.replace(/[{}]/g, '')).host || host;
       } catch { /* an offline pack's address has no host to show */ }
-      parts.push(drape.attribution || (drape.offline ? drape.label : `Map: ${host}`));
+      parts.push(currentCredit(drape.attribution) || (drape.offline ? drape.label : `Map: ${host}`));
     }
     if (s.drapeSeamarks) parts.push('Seamarks © OpenSeaMap contributors');
-    $('terrain-credits').textContent = parts.join(' · ');
+    return parts;
+  }
+
+  function showCredits() {
+    const parts = credits();
+    $('terrain-credits').replaceChildren(linked(parts.join(' • ')));
     $('terrain-credits').hidden = !parts.length;
   }
 
@@ -693,7 +702,7 @@ export function create(app) {
   document.querySelectorAll('[data-face]').forEach((b) => b.addEventListener('click', () => terrain?.face(Number(b.dataset.face))));
   $('btn-screenshot').addEventListener('click', async () => {
     if (!terrain) return;
-    const saved = await api.savePng(`${layer.name}-3d.png`, terrain.screenshot());
+    const saved = await api.savePng(`${layer.name}-3d.png`, terrain.screenshot(['Made with SeaBathy. Not for navigation', ...credits()]));
     if (saved) toast(`Saved ${saved}`);
   });
   $('profile-close').addEventListener('click', () => {

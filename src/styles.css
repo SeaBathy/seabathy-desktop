@@ -788,7 +788,7 @@ textarea.pd-input { resize: vertical; min-height: 64px; }
 #terrain button.wide { width: 100%; margin: 6px 0 8px; }
 #terrain-credits { position: absolute; left: 12px; bottom: 8px; max-width: calc(100% - 320px); z-index: 2;
   padding: 3px 8px; border-radius: 6px; background: rgba(11, 22, 34, 0.75); color: #cbd5e1; font-size: 11px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+  pointer-events: none; }
 
 /* Latitude and longitude grid */
 .grid-label { color: #f4f6f8; font-size: 11px; line-height: 1; white-space: nowrap; pointer-events: none; text-shadow: 0 0 3px #0b1622, 0 0 3px #0b1622, 0 0 2px #0b1622; }
@@ -799,3 +799,72 @@ textarea.pd-input { resize: vertical; min-height: 64px; }
 .navmark-popup b { display: block; font-size: 14px; margin-bottom: 2px; }
 .navmark-popup div { color: #9fb0c0; font-size: 12px; margin-top: 2px; }
 .pd-button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* ------------------------------------------------------------ drawing an area on the chart */
+
+.area-pick { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; pointer-events: none; }
+.area-shade { fill: rgba(0, 0, 0, .3); fill-rule: evenodd; }
+.area-edge { fill: rgba(25, 198, 179, .14); stroke: var(--accent); stroke-width: 2; }
+.area-edge.drawing { stroke-dasharray: 8 6; }
+.area-handle { fill: #fff; stroke: var(--accent); stroke-width: 2; }
+.area-pick.too-big .area-edge { fill: rgba(239, 83, 80, .14); stroke: var(--destructive); }
+.area-pick.too-big .area-handle { stroke: var(--destructive); }
+.area-bar {
+  position: fixed; z-index: 30; left: 50%; bottom: 40px; transform: translateX(-50%);
+  width: min(480px, calc(100% - 24px)); padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--panel);
+}
+.area-title { font-size: 11px; font-weight: 700; letter-spacing: .1em; color: var(--accent); }
+.area-size { margin-top: 2px; font: 600 16px/1.3 var(--mono); }
+.area-info { margin-top: 2px; min-height: 18px; font-size: 13px; }
+.area-hint { margin-top: 2px; font-size: 12px; color: var(--muted); }
+.area-bar .pd-button-row { margin-top: 10px; }
+.area-bar button:disabled { opacity: .45; cursor: default; }
+body.picking #crosshair, body.picking #crosshair-depth, body.picking #hint { display: none; }
+body.picking #map .maplibregl-canvas { cursor: crosshair; }
+body.picking #topbar { pointer-events: none; opacity: .5; }
+
+.loading-bar div.known { animation: none; transform: none; transition: width .2s; }
+#loading-cancel { display: block; margin: 14px 0 0 auto; }
+
+/* Links in the credits */
+.credit-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; pointer-events: auto; }
+.credit-link:hover { color: var(--text); }
+.credit-more { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; pointer-events: auto; }
+
+/* Details of what was clicked on the chart (ui/mapInfo.js) */
+.map-info { max-height: 50vh; overflow-y: auto; user-select: text; }
+.map-info-badge { display: inline-block; margin-bottom: 4px; padding: 1px 6px; border-left: 3px solid; font-size: 11px; color: #cbd5e1; background: rgba(255, 255, 255, .06); }
+.navmark-popup .map-info-sub { color: #cbd5e1; }
+.navmark-popup .map-info-fine { margin-top: 8px; font-size: 10.5px; color: #7f8ea0; }
+.map-info-link { display: inline-block; margin-top: 6px; color: var(--accent); font-size: 12px; }
+.maplibregl-ctrl-scale { border-color: #cbd5e1; background: rgba(10, 15, 30, .6); color: #e2e8f0; font-size: 10px; }
+/* The scale bar sits under the compass, clear of the top bar. */
+#map .maplibregl-ctrl-top-left { top: 100px; left: 0; }
+
+/* Find structure: its list, and the button that clears its marks */
+#tool-chips { position: absolute; z-index: 5; left: 10px; top: 136px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.map-chip { padding: 5px 9px; border: 1px solid #334155; border-radius: 4px; background: rgba(17, 24, 39, .92); color: #e2e8f0; font: inherit; font-size: 12px; cursor: pointer; }
+.mark-row { display: flex; align-items: center; gap: 8px; padding: 2px 0; border-bottom: 1px solid rgba(255, 255, 255, .07); }
+.mark-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 7px 4px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mark-go:hover { background: rgba(255, 255, 255, .05); }
+.mark-row .chip:disabled { opacity: .5; cursor: default; }
+/* A settings row with a switch at its end */
+.switch-row { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+.switch-row > span:first-child { display: flex; flex-direction: column; }
+.switch-row.off { opacity: .5; cursor: default; }
+/* A depth layer's tools, two to a row */
+.chip-row.tools { display: grid; grid-template-columns: 1fr 1fr; }
+.chip-row.tools .chip:last-child:nth-child(odd) { grid-column: span 2; }
+/* A route's tide window: today and tomorrow, blue with enough water */
+.leg-total.warn { color: #ff6b6b; }
+.leg-total.mono { font-family: Consolas, monospace; white-space: pre; }
+.tide-window { position: relative; height: 18px; margin: 8px 2px 24px; background: rgba(255, 255, 255, 0.08); }
+.tide-window > div { position: absolute; top: 0; height: 18px; }
+.tide-window-known { background: rgba(255, 255, 255, 0.25); }
+.tide-window-clear { background: #38bdf8; }
+.tide-window-tick { width: 1px; background: rgba(0, 0, 0, 0.4); }
+.tide-window-tick.midnight { background: rgba(255, 255, 255, 0.8); }
+.tide-window-tick span { position: absolute; top: 20px; transform: translateX(-50%); color: var(--muted); font-size: 10px; }
+.tide-window-tick.midnight span { color: var(--text); font-weight: 600; }
+.tide-window-mark { width: 3px; margin-left: -1px; background: #ffb020; }

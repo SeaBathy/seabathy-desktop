@@ -3,6 +3,8 @@
 
 import { body, sectionHeader, caption, row, addRow, setRowText, showPanel, showChoicePanel, confirm } from './panels.js';
 import { RASTER_QUALITIES } from '../settings/presets.js';
+import { MODES as POSITION_MODES, MODE_LABELS as POSITION_LABELS } from '../util/coords.js';
+import { FISHING_LAYERS } from '../map/fishingLayers.js';
 import licences from '../licenses.txt';
 import * as safetyTerms from './safetyTerms.js';
 import { toast } from '../core.js';
@@ -68,11 +70,16 @@ export function showSettings(c) {
 
   const grid = addRow(content, row('Latitude and longitude grid', '', choice('Latitude and longitude grid', ['Off', 'On'],
     () => (c.showGrid() ? 1 : 0), (i) => c.onShowGridChanged(i === 1))));
+  const scale = addRow(content, row('Scale bar', '', choice('Scale bar', ['Off', 'On'],
+    () => (c.showScaleBar() ? 1 : 0), (i) => c.onShowScaleBarChanged(i === 1))));
+  const position = addRow(content, row('Position format', '', choice('Position format', POSITION_LABELS,
+    () => POSITION_MODES.indexOf(c.positionFormat()), (i) => c.onPositionFormatChanged(POSITION_MODES[i]))));
   const navMarks = addRow(content, row('Buoys and beacons (beta)', '', choice('Buoys and beacons (beta)', ['Off', 'On'],
     () => (c.showNavMarks() ? 1 : 0), (i) => c.onShowNavMarksChanged(i === 1, () => refresh()))));
 
   const zones = c.zones?.();
   if (zones) {
+    content.append(sectionHeader('AUSTRALIA'));
     const MODES = ['OFF', 'NO_TAKE', 'ALL'];
     const LABELS = ['Off', 'No-take zones only', 'All zones'];
     addRow(content, row('Marine park zones', LABELS[MODES.indexOf(zones.mode)] + (zones.mode === 'OFF' ? ': no-take zones in green' : ''), () => {
@@ -87,10 +94,20 @@ export function showSettings(c) {
     addRow(content, row('Boat ramps', zones.ramps ? 'On' : 'Off', () => {
       zones.setRamps(!zones.ramps); c.onZonesChanged(); closeSettings();
     }));
+    const fishing = c.fishing();
+    for (const { id, label, detail } of FISHING_LAYERS) {
+      const value = () => (fishing.on[id] ? 'On' : `Off: ${detail}`);
+      const line = addRow(content, row(label, value(), () => {
+        fishing.set(id, !fishing.on[id]);
+        c.onFishingChanged();
+        setRowText(line, label, value());
+      }));
+    }
+    content.append(caption('Guides only, from government data that can lag behind changes: check the current rules before you fish or anchor.', 4));
   }
 
   content.append(sectionHeader('MAP LAYERS'));
-  addRow(content, row('Get seabed depths for this area', 'Free depth data, anywhere in the world', () => { closeSettings(); c.onGetSeabed(); }));
+  addRow(content, row('Get seabed depths', 'Free depth data anywhere, for an area you draw', () => { closeSettings(); c.onGetSeabed(); }));
   addRow(content, row('Load MBTiles file', 'Charts and map packs (.mbtiles)', c.onLoadMbtiles));
   addRow(content, row('Load GeoTIFF', 'Depth surveys (.tif)', c.onLoadGeoTiff));
   const quality = addRow(content, row('GeoTIFF quality', c.rasterQuality().label, () => showChoicePanel(
@@ -114,11 +131,13 @@ export function showSettings(c) {
   addRow(content, row('Saved routes', 'Load, rename, export', c.onRoutes));
   addRow(content, row('Tides', 'Heights, highs and lows, offline', () => { closeSettings(); c.onTides(); }));
   addRow(content, row('Sea conditions', 'Currents, waves, wind, sea temperature, offline', () => { closeSettings(); c.onConditions(); }));
+  addRow(content, row('Drift planner', 'Where to start so the drift carries you over a mark', () => { closeSettings(); c.onDrift(); }));
 
   content.append(sectionHeader('DATA'));
   addRow(content, row('Backup and restore', 'Waypoints, routes, tracks and settings; daily to a folder', () => { closeSettings(); showBackup(); }));
   addRow(content, row('Import GPX, KML or KMZ', 'From a plotter, Google Earth, the phone or another app', c.onImportGpx));
   addRow(content, row('Export waypoints and route', 'Save as a GPX file', c.onExportGpx));
+  addRow(content, row('Export for a chartplotter', 'Contours, marks and zones on screen, as GPX for an SD card', () => { closeSettings(); c.onExportPlotter(); }));
   content.append(caption('If something goes wrong, save this log so it can be fixed.', 0));
   addRow(content, row('Export debug log', 'What the app did, and any errors', c.onExportLog));
   addRow(content, row('Safety and terms', "Not for navigation: what SeaBathy is and isn't", () => safetyTerms.show()));
@@ -141,6 +160,8 @@ export function showSettings(c) {
     setRowText(xyz, 'Online map layers', onlineLayersDetail());
     setRowText(names, 'Show waypoint names on map', c.showWaypointNames() ? 'On' : 'Off');
     setRowText(grid, 'Latitude and longitude grid', c.showGrid() ? 'On' : 'Off');
+    setRowText(scale, 'Scale bar', c.showScaleBar() ? 'On' : 'Off');
+    setRowText(position, 'Position format', POSITION_LABELS[POSITION_MODES.indexOf(c.positionFormat())]);
     setRowText(navMarks, 'Buoys and beacons (beta)', c.showNavMarks() ? 'On' : 'Off');
   }
   refresh();

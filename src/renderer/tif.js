@@ -3,6 +3,7 @@
 // memory at full resolution) and resolves its CRS to lon/lat.
 
 import { fromUrl } from 'geotiff';
+import { withEmptyBlocks } from './geotiff/sparse.js';
 import proj4 from 'proj4';
 import { api, prefs } from './core.js';
 
@@ -89,6 +90,9 @@ function resolveCrs(keys, bbox) {
   return { supported: false, geographic: false, label: 'Unknown CRS' };
 }
 
+/** The most cells of a depth file read to make its overview: bigger files start from one of their own smaller copies. */
+const MAX_FULL_READ = 100_000_000;
+
 /**
  * Picks the smallest overview that still has at least the requested
  * resolution. `fraction` is the share of the full width being read.
@@ -97,13 +101,70 @@ async function pickImage(tiff, first, cols, fraction = 1) {
   const count = await tiff.getImageCount();
   let best = first;
   for (let i = 1; i < count; i++) {
-    const image = await tiff.getImage(i);
+    const image = withEmptyBlocks(await tiff.getImage(i));
     const subfileType = image.fileDirectory.NewSubfileType || 0;
     if (subfileType & 4) continue; // transparency mask
     if (image.getSamplesPerPixel() !== first.getSamplesPerPixel()) continue;
     if (image.getWidth() * fraction >= cols && image.getWidth() < best.getWidth()) best = image;
   }
   return best;
+}
+
+/**
+ * The image to read a depth grid from: the full file, since the smaller copies inside a file are
+ * averaged or thinned and can lose a reef top. A file too big for that is read from the smallest
+ * copy four times as fine as the grid, which keeps all but the smallest shoals.
+ */
+async function pickDepthImage(tiff, first, cols, win) {
+  const cells = first.getWidth() * (win[2] - win[0]) * first.getHeight() * (win[3] - win[1]);
+  return cells <= MAX_FULL_READ ? first : pickImage(tiff, first, cols * 4, win[2] - win[0]);
+}
+
+/**
+ * Reads a window of a depth band into cols x rows, each cell the highest and the lowest of every
+ * source cell under it: which of them is the shallowest depends on whether the file counts down.
+ * `isNone(v)` says a value is no depth. `win` is [x0, y0, x1, y1] as fractions of the full image.
+ */
+async function readExtremes(image, cols, rows, isNone, onProgress, win = [0, 0, 1, 1]) {
+  const x0 = Math.floor(win[0] * image.getWidth());
+  const width = Math.max(1, Math.ceil(win[2] * image.getWidth()) - x0);
+  const y0 = Math.floor(win[1] * image.getHeight());
+  const height = Math.max(1, Math.ceil(win[3] * image.getHeight()) - y0);
+  const high = new Float32Array(cols * rows).fill(NaN);
+  const low = new Float32Array(cols * rows).fill(NaN);
+  const perChunk = Math.max(1, Math.floor(MAX_CHUNK_SOURCE_BYTES / (width * 4)));
+  // A source cell belongs to the grid cell its middle falls in; a grid finer than the file repeats them.
+  const columnOf = Int32Array.from({ length: width }, (_, c) => Math.min(cols - 1, Math.floor(((c + 0.5) * cols) / width)));
+  const finer = cols > width || rows > height;
+  for (let s0 = 0; s0 < height; s0 += perChunk) {
+    const s1 = Math.min(height, s0 + perChunk);
+    const [data] = await image.readRasters({ window: [x0, y0 + s0, x0 + width, y0 + s1], samples: [0], interleave: false });
+    if (finer) {
+      for (let r = Math.floor((s0 * rows) / height); r < rows; r++) {
+        const s = Math.min(height - 1, Math.floor(((r + 0.5) * height) / rows));
+        if (s < s0) continue;
+        if (s >= s1) break;
+        for (let c = 0; c < cols; c++) {
+          const v = data[(s - s0) * width + Math.min(width - 1, Math.floor(((c + 0.5) * width) / cols))];
+          if (!isNone(v)) high[r * cols + c] = low[r * cols + c] = v;
+        }
+      }
+    } else {
+      for (let s = s0; s < s1; s++) {
+        const row = Math.min(rows - 1, Math.floor(((s + 0.5) * rows) / height)) * cols;
+        const from = (s - s0) * width;
+        for (let c = 0; c < width; c++) {
+          const v = data[from + c];
+          if (isNone(v)) continue;
+          const k = row + columnOf[c];
+          if (!(high[k] >= v)) high[k] = v;
+          if (!(low[k] <= v)) low[k] = v;
+        }
+      }
+    }
+    onProgress?.(s1 / height);
+  }
+  return { high, low };
 }
 
 /** `win` is [x0, y0, x1, y1] as fractions of the full image. */
@@ -143,7 +204,7 @@ async function readChunked(image, samples, cols, rows, onProgress, win = [0, 0, 
  */
 export async function loadTif(url, name, { maxDim = 1024, onProgress, crop = null, flipped = null } = {}) {
   const tiff = await fromUrl(url, { allowFullFile: false, cacheSize: 512 });
-  const first = await tiff.getImage(0);
+  const first = withEmptyBlocks(await tiff.getImage(0));
   const width = first.getWidth();
   const height = first.getHeight();
   const spp = first.getSamplesPerPixel();
@@ -170,7 +231,6 @@ export async function loadTif(url, name, { maxDim = 1024, onProgress, crop = nul
   const scale = Math.min(1, maxDim / Math.max(winWidth, winHeight));
   const cols = Math.max(2, Math.round(winWidth * scale));
   const rows = Math.max(2, Math.round(winHeight * scale));
-  const source = await pickImage(tiff, first, cols, win[2] - win[0]);
 
   const corners = crs.supported
     ? [[bbox[0], bbox[3]], [bbox[2], bbox[3]], [bbox[2], bbox[1]], [bbox[0], bbox[1]]].map(([x, y]) => crs.toLonLat(x, y))
@@ -195,6 +255,7 @@ export async function loadTif(url, name, { maxDim = 1024, onProgress, crop = nul
   const base = { name, url, width, height, cols, rows, bbox, crs, corners, centerLonLat, cellX, cellY, maxDim, crop };
 
   if (spp >= 3) {
+    const source = await pickImage(tiff, first, cols, win[2] - win[0]);
     const bands = await readChunked(source, spp >= 4 ? [0, 1, 2, 3] : [0, 1, 2], cols, rows, onProgress, win);
     const bits = first.getBitsPerSample(0);
     const k = bits > 8 ? 255 / (2 ** bits - 1) : 1;
@@ -208,28 +269,27 @@ export async function loadTif(url, name, { maxDim = 1024, onProgress, crop = nul
     return { ...base, kind: 'image', rgba };
   }
 
-  const [values] = await readChunked(source, [0], cols, rows, onProgress, win);
   const noData = first.getGDALNoData();
+  const isNone = (v) => !Number.isFinite(v) || Math.abs(v) >= 1e30 || (noData !== null && Math.abs(v - noData) <= Math.abs(noData) * 1e-6 + 1e-6);
+  const { high, low } = await readExtremes(await pickDepthImage(tiff, first, cols, win), cols, rows, isNone, onProgress, win);
   let min = Infinity;
   let max = -Infinity;
   let covered = 0;
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i];
-    if (!Number.isFinite(v) || Math.abs(v) >= 1e30 || (noData !== null && Math.abs(v - noData) <= Math.abs(noData) * 1e-6 + 1e-6)) {
-      values[i] = NaN;
-      continue;
-    }
+  for (let i = 0; i < high.length; i++) {
+    if (Number.isNaN(high[i])) continue;
     covered++;
-    if (v < min) min = v;
-    if (v > max) max = v;
+    if (low[i] < min) min = low[i];
+    if (high[i] > max) max = high[i];
   }
   if (!covered) throw new Error('Every pixel in this TIFF is marked as no-data.');
 
-  const model = { ...base, kind: 'depth', values, min, max, covered, flipped: false };
   // Bathymetry ships in both sign conventions. All-positive values are
   // treated as positive-down soundings; the user can flip it back. A crop
-  // follows whatever was decided for the whole file.
-  if (flipped ?? (min >= 0 && max > 0)) flipSign(model);
+  // follows whatever was decided for the whole file. Each cell holds the
+  // shallowest depth under it, so a small shoal is never thinned away.
+  const down = flipped ?? (min >= 0 && max > 0);
+  const model = { ...base, kind: 'depth', values: down ? low : high, min, max, covered, flipped: false };
+  if (down) flipSign(model);
   return model;
 }
 

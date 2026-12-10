@@ -7,7 +7,8 @@
 //   as these servers do go down: daily satellite sea temperature (NASA JPL MUR,
 //   about 1 km, cloud-free; then NOAA Geo-polar Blended, about 5 km),
 //   chlorophyll (a 5-day blend from about 4 km pictures, so clouds leave few
-//   gaps), sea level anomaly from altimetry and salinity (both about 25 km).
+//   gaps), water clarity (Kd490, the same way), sea level anomaly from altimetry
+//   and salinity (both about 25 km).
 // - HYCOM: sea temperature below the surface, from its ocean model (about 9 km).
 
 import { api, NetworkError } from '../core.js';
@@ -20,11 +21,15 @@ export const MAX_SATELLITE_SIDE = 250;
 /** Five days of pictures come back as one row per point per day. */
 const MAX_BLEND_SIDE = 120;
 const BLEND_DAYS = 5;
+/** A source whose newest day is older than this has stalled or ended: a fresher one is looked for. */
+const STALE_MS = 10 * 24 * 3600_000;
 const RETRY_PAUSE_MS = 2500;
 const PFEG = 'https://coastwatch.pfeg.noaa.gov/erddap';
 /** The same data as PFEG, on another server. */
 const UPWELL = 'https://upwell.pfeg.noaa.gov/erddap';
 const NOAA = 'https://coastwatch.noaa.gov/erddap';
+/** NOAA PolarWatch: another door to [NOAA]'s datasets, which has answered when that one refused. */
+const POLARWATCH = 'https://polarwatch.noaa.gov/erddap';
 const HYCOM = 'https://ncss.hycom.org/thredds/ncss/FMRC_ESPC-D-V02_t3z/FMRC_ESPC-D-V02_t3z_best.ncd';
 const HYCOM_STEP = 0.08;
 /** HYCOM's server often fails at random for a moment ("No space left on device"), and has no backup. */
@@ -101,23 +106,25 @@ export function satelliteUrls(kind, south, west, north, east) {
     const lat = northFirst ? `(${f(n)}):${stride}:(${f(s)})` : `(${f(s)}):${stride}:(${f(n)})`;
     return `${base}/griddap/${dataset}.csv?${variable}%5B${time}%5D${altitude ? '%5B(0.0)%5D' : ''}%5B${lat}%5D%5B(${f(w)}):${stride}:(${f(e)})%5D`;
   };
+  // The last few days together, as clouds leave gaps in each.
+  const blend = { time: `last-${BLEND_DAYS - 1}:1:last`, altitude: true, northFirst: true, maxSide: MAX_BLEND_SIDE };
   switch (kind) {
     case SatelliteKind.SEA_TEMP: return [
       url(PFEG, 'jplMURSST41', 'analysed_sst', 0.01),
       url(UPWELL, 'jplMURSST41', 'analysed_sst', 0.01),
       url(NOAA, 'noaacwBLENDEDsstDNDaily', 'analysed_sst', 0.05)
     ];
-    case SatelliteKind.CHLOROPHYLL: {
-      const blend = { time: `last-${BLEND_DAYS - 1}:1:last`, altitude: true, northFirst: true, maxSide: MAX_BLEND_SIDE };
-      return [
-        url(NOAA, 'noaacwN20VIIRSchlaDaily', 'chlor_a', 0.0375, blend),
-        url(PFEG, 'nesdisVHNnoaa20chlaDaily', 'chlor_a', 0.0375, blend),
-        url(NOAA, 'noaacwS3AOLCIchlaDaily', 'chlor_a', 0.0375, blend)
-      ];
-    }
-    case SatelliteKind.SEA_LEVEL: return [url(NOAA, 'noaacwBLENDEDsshDaily', 'sla', 0.25)];
+    case SatelliteKind.CHLOROPHYLL: return [
+      url(NOAA, 'noaacwN20VIIRSchlaDaily', 'chlor_a', 0.0375, blend),
+      url(NOAA, 'noaacwS3AOLCIchlaDaily', 'chlor_a', 0.0375, blend),
+      url(PFEG, 'erdMH1chla1day_R2022NRT', 'chlorophyll', 1 / 24, { ...blend, altitude: false })
+    ];
+    // NASA's Aqua MODIS. The phone's source, NOAA's S-NPP, ended in November 2026.
+    case SatelliteKind.WATER_CLARITY: return [url(PFEG, 'erdMH1kd4901day_R2022NRT', 'Kd_490', 1 / 24, { ...blend, altitude: false })];
+    case SatelliteKind.SEA_LEVEL: return [NOAA, POLARWATCH].map((base) => url(base, 'noaacwBLENDEDsshDaily', 'sla', 0.25));
     case SatelliteKind.SALINITY: return [
       url(NOAA, 'noaacwSMAPsssDaily', 'sss', 0.25, { altitude: true }),
+      url(POLARWATCH, 'noaacwSMAPsssDaily', 'sss', 0.25, { altitude: true }),
       url(NOAA, 'noaacwSMOSsssDaily', 'sss', 0.25, { altitude: true })
     ];
     default: return [];
@@ -237,20 +244,25 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * The latest picture of [kind] over the area: from the first of its sources
- * that has it, asking a busy server once more before moving on.
+ * that has a recent one (or the newest of them, when none has), asking a busy
+ * server once more before moving on.
  */
-export async function satellite(kind, south, west, north, east, belowDepthM = DEFAULT_BELOW_DEPTH_M, { get = httpGet, pause = wait } = {}) {
+export async function satellite(kind, south, west, north, east, belowDepthM = DEFAULT_BELOW_DEPTH_M, { get = httpGet, pause = wait, now = Date.now() } = {}) {
   if (kind === SatelliteKind.TEMP_BELOW) {
     return retrying(async () => parseHycom(await get(hycomUrl(south, west, north, east, belowDepthM), true), kind), pause, HYCOM_ATTEMPTS);
   }
   let failure = null;
+  let newest = null;
   for (const url of satelliteUrls(kind, south, west, north, east)) {
     try {
-      return await retrying(async () => parseErddapCsv(await get(url), kind), pause);
+      const picture = await retrying(async () => parseErddapCsv(await get(url), kind), pause);
+      if (now - picture.dateMillis <= STALE_MS) return picture;
+      if (!newest || picture.dateMillis > newest.dateMillis) newest = picture;
     } catch (error) {
       failure = error;
     }
   }
+  if (newest) return newest;
   throw failure || new Error(`No source for ${kind.label}`);
 }
 
@@ -385,8 +397,8 @@ export function assemble(grid, requested, marine, weather, reachKm = SEA_REACH_K
 
 /**
  * An ERDDAP griddap CSV (a names row, a units row, then time,[altitude,]lat,lon,value
- * rows). Several days of a point are blended, as chlorophyll varies by orders of
- * magnitude on a log scale; the date given is the newest. Sea level comes in
+ * rows). Several days of a point are blended, on a log scale for chlorophyll and
+ * clarity as they vary by orders of magnitude; the date given is the newest. Sea level comes in
  * metres and is kept in cm.
  */
 export function parseErddapCsv(body, kind) {
@@ -425,7 +437,7 @@ export function parseErddapCsv(body, kind) {
   const lngIndex = new Map([...grid.lngs].map((v, i) => [v, i]));
   const sums = new Float64Array(grid.size);
   const counts = new Int32Array(grid.size);
-  const blendLogs = kind === SatelliteKind.CHLOROPHYLL;
+  const blendLogs = kind === SatelliteKind.CHLOROPHYLL || kind === SatelliteKind.WATER_CLARITY;
   let any = false;
   for (const [lat, lng, value] of rows) {
     if (!Number.isFinite(value) || (blendLogs && value <= 0)) continue;

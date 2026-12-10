@@ -6,7 +6,7 @@
 import { el, button, input, sectionHeader, confirm, closeButton } from './panels.js';
 import { svg } from './icons.js';
 import { saveList, loadList, uuid } from '../core.js';
-import { formatDdm, formatPair, parsePair, MODES, MODE_LABELS } from '../util/coords.js';
+import { formatPosition, formatPair, parsePair, getPositionMode, MODES, MODE_LABELS } from '../util/coords.js';
 
 export const DEFAULT_COLOR = '#EF4444';
 export const PALETTE = ['#EF4444', '#F97316', '#EAB308', '#22C55E', '#3B82F6', '#A855F7'];
@@ -80,7 +80,7 @@ export function renderWaypointList(container, search, waypoints, { onGoTo, onEdi
     const dot = el('span', 'wl-dot');
     dot.style.background = w.color || DEFAULT_COLOR;
     const text = el('div', 'wl-text');
-    text.append(el('div', 'wl-name', w.name), el('div', 'wl-desc', (w.desc || '').trim() || formatDdm(w.lat, w.lng)));
+    text.append(el('div', 'wl-name', w.name), el('div', 'wl-desc', (w.desc || '').trim() || formatPosition(w.lat, w.lng)));
     const go = el('button', 'chip go', 'GO');
     go.title = `Go to ${w.name}`;
     go.addEventListener('click', () => onGoTo(w));
@@ -128,14 +128,15 @@ export function showCoordinateEditor({ title, lat, lng, positiveLabel, onMoveMap
   card.append(sectionHeader('FORMAT'));
   const format = el('select', 'pd-select');
   MODE_LABELS.forEach((label, i) => format.append(new Option(label, MODES[i])));
+  format.value = getPositionMode();
   card.append(format);
   card.append(sectionHeader('COORDINATES'));
-  const field = input({ value: formatDdm(lat, lng), placeholder: 'Paste latitude and longitude', multiline: true });
+  const field = input({ value: formatPosition(lat, lng), placeholder: 'Paste latitude and longitude', multiline: true });
   field.rows = 2;
   field.classList.add('mono');
   card.append(field);
   card.append(sectionHeader('PREVIEW'));
-  const preview = el('div', 'pd-preview', formatDdm(lat, lng));
+  const preview = el('div', 'pd-preview', formatPosition(lat, lng));
   card.append(preview);
   const error = el('div', 'field-error');
   error.hidden = true;
@@ -143,11 +144,11 @@ export function showCoordinateEditor({ title, lat, lng, positiveLabel, onMoveMap
   format.addEventListener('change', () => {
     const parsed = parsePair(field.value) || [lat, lng];
     field.value = formatPair(parsed[0], parsed[1], format.value);
-    preview.textContent = formatDdm(parsed[0], parsed[1]);
+    preview.textContent = formatPosition(parsed[0], parsed[1]);
   });
   field.addEventListener('input', () => {
     const parsed = parsePair(field.value);
-    preview.textContent = parsed ? formatDdm(parsed[0], parsed[1]) : 'Enter valid coordinates';
+    preview.textContent = parsed ? formatPosition(parsed[0], parsed[1]) : 'Enter valid coordinates';
     preview.style.color = parsed ? '' : 'var(--destructive)';
     error.hidden = true;
   });
@@ -190,7 +191,7 @@ export function showWaypointEditor(w, { isNameTaken, onChanged, onJumpTo, onDele
   nameError.hidden = true;
   nameError.style.margin = '6px 0 0 4px';
   const coordinates = el('button', 'pd-coord-link');
-  const label = () => `${formatDdm(w.lat, w.lng)}   •   EDIT COORDINATES`;
+  const label = () => `${formatPosition(w.lat, w.lng)}   •   EDIT COORDINATES`;
   coordinates.textContent = label();
   coordinates.addEventListener('click', () => showCoordinateEditor({
     title: 'Waypoint coordinates', lat: w.lat, lng: w.lng, positiveLabel: 'Save',
@@ -270,7 +271,7 @@ export class NewWaypointSheet {
       onPositive: (lat, lng) => {
         this.lat = lat;
         this.lng = lng;
-        this.coords.textContent = formatDdm(lat, lng);
+        this.coords.textContent = formatPosition(lat, lng);
       }
     }));
   }
@@ -287,7 +288,7 @@ export class NewWaypointSheet {
     this.name.value = '';
     this.desc.value = '';
     this.showError(null);
-    this.coords.textContent = formatDdm(lat, lng);
+    this.coords.textContent = formatPosition(lat, lng);
     this.refresh();
     this.bg.hidden = false;
     setTimeout(() => this.name.focus(), 0);

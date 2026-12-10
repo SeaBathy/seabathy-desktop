@@ -202,8 +202,19 @@ export const SatelliteKind = {
   /** Height of the sea against its long-term average: eddies stand out. Stored in cm. */
   SEA_LEVEL: { name: 'SEA_LEVEL', label: 'Sea level', unit: 'cm' },
   SALINITY: { name: 'SALINITY', label: 'Salinity', unit: 'PSU' },
-  TEMP_BELOW: { name: 'TEMP_BELOW', label: 'Temperature at depth', unit: '°C' }
+  TEMP_BELOW: { name: 'TEMP_BELOW', label: 'Temperature at depth', unit: '°C' },
+  /** Kd490, how fast light fades with depth, per metre: shown as a rough visibility. */
+  WATER_CLARITY: { name: 'WATER_CLARITY', label: 'Water clarity', unit: 'm⁻¹' }
 };
+
+/**
+ * Rough visibility in metres for a Kd490, the depth a white disc would go out of sight: about 1.7 over
+ * it, kept to 0.5 to 60 m, beyond which the estimate means little. Clear blue ocean is 0.02 to 0.05 per
+ * metre, green coastal water 0.1 to 0.3, a muddy river plume 1 or more. The rule comes from light
+ * meters, not divers' eyes, and the satellite sees the top few metres of a 4 km square, so it is always
+ * called an estimate.
+ */
+export const visibilityMetres = (kd490) => (kd490 > 0 ? Math.min(60, Math.max(0.5, 1.7 / kd490)) : NaN);
 
 export const DEFAULT_BELOW_DEPTH_M = 10;
 /** Sea conditions stop here: the forecast models don't go nearer the poles. */

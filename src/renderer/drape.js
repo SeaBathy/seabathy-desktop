@@ -1,6 +1,7 @@
 // Builds a texture of web-map tiles (satellite, an offline MBTiles pack,
 // seamarks...) in the depth grid's own pixel space, so it can be draped over
 // the 3D terrain. Shared as-is by the phone's 3D page and SeaBathy Desktop.
+import { tileUrl } from './settings/presets.js';
 
 const TILE = 256;
 
@@ -125,7 +126,7 @@ export async function buildDrape(grid, layers, { maxSize = 2048, maxTiles = 160,
     const jobs = [];
     for (let ty = range.y0; ty <= range.y1; ty++) {
       for (let tx = range.x0; tx <= range.x1; tx++) {
-        const url = layer.tiles.replace('{z}', z).replace('{x}', tx).replace('{y}', ty);
+        const url = tileUrl(layer.tiles, z, tx, ty);
         jobs.push(loadTile(url).then((bitmap) => {
           if (bitmap) {
             ctx.drawImage(bitmap, (tx - range.x0) * TILE, (ty - range.y0) * TILE);

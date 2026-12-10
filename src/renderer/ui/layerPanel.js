@@ -15,7 +15,7 @@ function chip(label, description, onClick, { destructive = false, wide = false }
 }
 
 export class LayerPanel {
-  /** callbacks: onEditDepthColours(layer), onOpen3d(layer), onShowLayer(layer) */
+  /** callbacks: onEditDepthColours, onContours, onStructure, onOpen3d, onMakeChart, onEditChart, onSaveChart and onShowLayer, each with the layer */
   constructor(container, overlays, callbacks) {
     this.container = container;
     this.overlays = overlays;
@@ -55,9 +55,10 @@ export class LayerPanel {
     const shown = formatOpacity(opacity);
     if (layer.kind === LayerKind.MBTILES) return `MBTiles • ${shown}`;
     if (layer.kind === LayerKind.XYZ) return `Online tiles • ${shown}`;
+    if (layer.kind === LayerKind.CHART) return `Chart from ${layer.fromName} • ${shown}`;
     const ramp = layer.ramp;
     if (this.overlays.depthSourceFor(layer.id) && ramp) {
-      return `Depth GeoTIFF • ${Math.round(ramp.shallowMetres)} to ${Math.round(ramp.deepMetres)} m • ${shown}`;
+      return `Depth GeoTIFF • ${ramp.colourBy === 'slope' ? 'slope, ' : ''}${Math.round(ramp.shallowMetres)} to ${Math.round(ramp.deepMetres)} m • ${shown}`;
     }
     return `Image GeoTIFF • ${shown}`;
   }
@@ -104,11 +105,21 @@ export class LayerPanel {
     );
     card.append(title, slider, order);
 
-    if (this.overlays.depthSourceFor(layer.id)) {
-      const tools = el('div', 'chip-row');
+    if (layer.kind === LayerKind.CHART) {
+      const tools = el('div', 'chip-row tools');
+      tools.append(
+        chip('CHART SETTINGS', `Change the settings of ${layer.name}`, () => this.callbacks.onEditChart(layer), { wide: true }),
+        chip('SAVE A COPY', `Save the lines of ${layer.name} for QGIS or another map program`, () => this.callbacks.onSaveChart(layer), { wide: true })
+      );
+      card.append(tools);
+    } else if (this.overlays.depthSourceFor(layer.id)) {
+      const tools = el('div', 'chip-row tools');
       tools.append(
         chip('COLOURS', `Depth colours for ${layer.name}`, () => this.callbacks.onEditDepthColours(layer), { wide: true }),
-        chip('3D VIEW', `Show ${layer.name} in 3D`, () => this.callbacks.onOpen3d(layer), { wide: true })
+        chip(layer.contours?.on ? 'CONTOURS ✓' : 'CONTOURS', `Contour lines for ${layer.name}`, () => this.callbacks.onContours(layer), { wide: true }),
+        chip('STRUCTURE', `Find pinnacles, ledges and holes in ${layer.name}`, () => this.callbacks.onStructure(layer), { wide: true }),
+        chip('3D VIEW', `Show ${layer.name} in 3D`, () => this.callbacks.onOpen3d(layer), { wide: true }),
+        chip('MAKE A CHART', `Draw ${layer.name} as a chart, to your own settings`, () => this.callbacks.onMakeChart(layer), { wide: true })
       );
       card.append(tools);
     }

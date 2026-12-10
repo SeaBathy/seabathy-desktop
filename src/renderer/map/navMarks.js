@@ -10,6 +10,7 @@ import LINES from '../data/navlines.geojson';
 
 export const NAV_MARKS_CREDIT = 'Nav marks: Transport for NSW, WA DoT, Vic Gov, Qld Gov, AMSA, © OpenStreetMap contributors';
 export const NOT_FOR_NAVIGATION = 'Positions may be old or wrong, and many marks are missing.';
+const EMPTY = { type: 'FeatureCollection', features: [] };
 const LAYERS = ['navlines-area-fill', 'navlines-area-line', 'navmarks'];
 const AREA_KINDS = ['area_anchorage', 'area_mooring', 'area_marina', 'area_channel'];
 const KIND_TITLES = { area_anchorage: 'Anchorage', area_mooring: 'Mooring area', area_marina: 'Marina', area_channel: 'Shipping channel' };
@@ -110,8 +111,9 @@ export class NavMarks {
   install() {
     const map = this.map;
     if (map.getSource('navmarks-src')) return;
-    map.addSource('navlines-src', { type: 'geojson', data: LINES });
-    map.addSource('navmarks-src', { type: 'geojson', data: MARKS });
+    map.addSource('navlines-src', { type: 'geojson', data: EMPTY });
+    map.addSource('navmarks-src', { type: 'geojson', data: EMPTY });
+    this.given = false;
     const vis = this.visible ? 'visible' : 'none';
     const areaColour = ['match', ['get', 'kind'], 'area_channel', '#64748b', 'area_anchorage', '#7c3aed', '#0ea5e9'];
     const areas = ['in', ['get', 'kind'], ['literal', AREA_KINDS]];
@@ -122,10 +124,20 @@ export class NavMarks {
     map.addLayer({ id: 'navmarks', type: 'symbol', source: 'navmarks-src',
       layout: { visibility: vis, 'icon-image': ['get', 'icon'], 'icon-anchor': 'bottom', 'icon-allow-overlap': true,
         'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.5, 10, 0.8, 14, 1.15, 17, 1.5] } });
+    this.fill();
+  }
+
+  /** The marks go to the map once they are first shown on it: two megabytes of them. */
+  fill() {
+    if (!this.visible || this.given || !this.map.getSource('navmarks-src')) return;
+    this.map.getSource('navlines-src').setData(LINES);
+    this.map.getSource('navmarks-src').setData(MARKS);
+    this.given = true;
   }
 
   setVisible(on) {
     this.visible = on;
+    this.fill();
     if (!on) this.popup?.remove();
     for (const id of LAYERS) if (this.map.getLayer(id)) this.map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
   }

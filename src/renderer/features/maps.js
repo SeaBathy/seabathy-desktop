@@ -6,8 +6,9 @@
 
 import { api, toast, saveList, loadList, uuid, log } from '../core.js';
 import { el, body, sectionHeader, caption, addRow, button, input, showPanel, confirm } from '../ui/panels.js';
-import { XYZ_PRESETS, xyzValidationError } from '../settings/presets.js';
+import { XYZ_PRESETS, xyzValidationError, hasTileTokens } from '../settings/presets.js';
 import { BasemapType } from '../map/style.js';
+import { EOX_CREDIT } from '../ui/creditLine.js';
 
 // Tile servers whose rules forbid saving areas for offline use, and block apps that do:
 // OpenStreetMap's own server (operations.osmfoundation.org/policies/tiles) and OpenTopoMap's
@@ -16,6 +17,7 @@ const NO_OFFLINE_HOSTS = ['tile.openstreetmap.org', 'opentopomap.org'];
 
 /** Why [urlTemplate] can't be saved offline, or null when it can. */
 export function noOfflineReason(urlTemplate) {
+  if (XYZ_PRESETS.some((p) => p.offline === false && p.urlTemplate === String(urlTemplate).trim())) return 'This map is online only. Pick another map to save.';
   let host;
   try { host = new URL(String(urlTemplate).replace(/[{}]/g, '')).hostname.toLowerCase(); } catch { return null; }
   if (!NO_OFFLINE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return null;
@@ -31,7 +33,7 @@ const SUGGESTED_TILE_COUNT = 30000;
 const MAX_SANE_ZOOM = 22;
 /** More than this is almost always a mistake (an area or zoom range far too big): refused. */
 const MAX_REASONABLE_TILE_COUNT = 200_000;
-/** EOX's satellite map is free for non-commercial use: at most this many tiles per saved area. */
+/** SeaBathy's own limit, to go easy on EOX's free server: at most this many of its tiles per saved area. */
 const EOX_MAX_TILE_COUNT = 30_000;
 
 /** True for EOX's tile servers (tiles.maps.eox.at and other *.maps.eox.at hosts). */
@@ -47,7 +49,7 @@ const DEFAULT_SOURCE = {
   id: 'eox-s2cloudless',
   name: 'Sentinel-2 cloudless (EOX)',
   urlTemplate: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg',
-  attribution: 'Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)',
+  attribution: EOX_CREDIT,
   builtIn: true
 };
 
@@ -99,7 +101,7 @@ export function create(app) {
       }));
     }
     content.append(sectionHeader('YOUR OWN TILE LINK'));
-    content.append(caption("A link with {z}, {x} and {y} in it (with your own key, if the service gives you one). Check the provider's licence allows this.", 0));
+    content.append(caption("A link with {z}, {x} and {y} in it (with your own key, if the service gives you one). Only add a map whose terms allow it, and type the credit its owner asks for.", 0));
     content.append(caption('Tile URL template', 10));
     const url = input({ value: app.style.customUrl, placeholder: 'https://example.com/tiles/{z}/{x}/{y}.png', multiline: true });
     url.rows = 2;
@@ -153,17 +155,37 @@ export function create(app) {
   function showCustomBasemap(onDismissed) {
     const content = body();
     let handle;
-    const use = (urlTemplate, attribution) => {
-      app.style.saveCustomBasemap(urlTemplate, attribution);
+    const use = (urlTemplate, attribution, name) => {
+      app.style.saveCustomBasemap(urlTemplate, attribution, name);
       handle.dismiss();
       app.style.rebuild(BasemapType.CUSTOM);
     };
     content.append(sectionHeader('READY-MADE'));
     content.append(caption('Its credit is shown on the map for you.', 0));
-    for (const preset of XYZ_PRESETS) addRow(content, presetRow(preset, 'USE', () => use(preset.urlTemplate, preset.attribution)));
+    for (const preset of XYZ_PRESETS.filter((p) => !p.overlayOnly)) addRow(content, presetRow(preset, 'USE', () => use(preset.urlTemplate, preset.attribution, preset.label)));
+    if (app.style.savedMaps.length) content.append(sectionHeader('YOUR MAPS'));
+    for (const saved of app.style.savedMaps) {
+      const card = el('div', 'layer-card');
+      const link = el('div', 'layer-sub', saved.url);
+      link.title = saved.url;
+      const chips = el('div', 'chip-row');
+      chips.style.paddingTop = '8px';
+      const choose = el('button', 'chip', 'USE');
+      choose.addEventListener('click', () => use(saved.url, saved.credit, saved.name));
+      const remove = el('button', 'chip destructive', 'REMOVE');
+      remove.addEventListener('click', () => {
+        app.style.forgetMap(saved.url);
+        card.remove();
+      });
+      chips.append(choose, el('span', 'spacer'), remove);
+      card.append(el('div', 'layer-name', saved.name), link, chips);
+      content.append(card);
+    }
     content.append(sectionHeader('YOUR OWN TILE LINK'));
-    content.append(caption("A link with {z}, {x} and {y} in it (with your own key, if the service gives you one). Check the provider's licence allows this.", 0));
+    content.append(caption("A link with {z}, {x} and {y} in it (with your own key, if the service gives you one). Only add a map whose terms allow it, and type the credit its owner asks for.", 0));
     content.append(caption('Tile URL template', 10));
+    const mapName = input({ placeholder: 'Name, e.g. Fishing chart' });
+    addRow(content, mapName);
     const url = input({ placeholder: 'https://example.com/tiles/{z}/{x}/{y}.png', multiline: true });
     url.rows = 2;
     url.classList.add('mono');
@@ -183,7 +205,7 @@ export function create(app) {
         error.hidden = false;
         return;
       }
-      use(value, attribution.value.trim());
+      use(value, attribution.value.trim(), mapName.value.trim());
     }, { primary: true });
     go.style.width = '100%';
     addRow(content, go);
@@ -246,7 +268,7 @@ export function create(app) {
           error.hidden = false;
           return;
         }
-        if (!/^https?:\/\//.test(u) || !['{z}', '{x}', '{y}'].every((t) => u.includes(t))) {
+        if (!/^https?:\/\//.test(u) || !hasTileTokens(u)) {
           error.textContent = 'A full http(s) link with {z}, {x} and {y}';
           error.hidden = false;
           return;
@@ -322,7 +344,7 @@ export function create(app) {
       }
       if (isEox(source.urlTemplate) && count > EOX_MAX_TILE_COUNT) {
         status.className = 'pd-status error';
-        status.textContent = `That's ${formatCount(count)} tiles. EOX's satellite map can be saved in areas of up to 30,000 tiles. Make the box smaller or lower the detail.`;
+        status.textContent = `That's ${formatCount(count)} tiles. SeaBathy saves at most 30,000 of this map's tiles at a time, to go easy on EOX's free server. Make the area smaller or lower the max zoom.`;
         return;
       }
       if (count > MAX_REASONABLE_TILE_COUNT) {
