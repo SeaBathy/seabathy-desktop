@@ -23,6 +23,12 @@ const SPAWN_TRIES = 6;
 const toRad = (d) => (d * Math.PI) / 180;
 const toDeg = (r) => (r * 180) / Math.PI;
 
+/** The share of the specks to leave where they are when the map's scale (screen area per map area) changes; 1 zooming in. */
+export function keepShare(before, now) {
+  const share = Math.abs(now / before);
+  return !Number.isFinite(share) || share > 0.999 ? 1 : share;
+}
+
 export class FlowLines {
   constructor(map) {
     this.map = map;
@@ -127,8 +133,29 @@ export class FlowLines {
     }
   }
 
-  /** Puts a speck somewhere on screen over the area's water, with no trail yet. */
-  respawn(i) {
+  /**
+   * Zoomed out, the specks (spread over what the screen showed before) would sit bunched up in
+   * the middle until they died of age: enough of them move to the part that has just come into
+   * view to keep the spread even.
+   */
+  spreadAfterZoomOut([a, b, c, d, e, f]) {
+    const keep = keepShare(a * d - b * c, this.m00 * this.m11 - this.m01 * this.m10);
+    if (keep >= 1) return;
+    const outside = (x, y) => {
+      const sx = a * x + b * y + e;
+      const sy = c * x + d * y + f;
+      return sx < 0 || sy < 0 || sx > this.width || sy > this.height;
+    };
+    for (let i = 0; i < this.count; i++) {
+      if (!this.length[i] || Math.random() < keep) continue;
+      this.respawn(i, outside);
+      // Part way through their lives, so the moved ones don't all fade together later.
+      if (this.length[i]) this.ages[i] = Math.floor(Math.random() * (this.lifetimes[i] / 2));
+    }
+  }
+
+  /** Puts a speck somewhere on screen over the area's water (where [where] holds), with no trail yet. */
+  respawn(i, where = null) {
     this.lifetimes[i] = MIN_LIFE + Math.floor(Math.random() * (MAX_LIFE - MIN_LIFE));
     this.ages[i] = 0;
     this.head[i] = 0;
@@ -142,7 +169,7 @@ export class FlowLines {
         const y = (-this.m10 * sx + this.m00 * sy) / det;
         const lat = latitudeOf(y);
         const lng = toDeg(x);
-        if (lat >= this.south && lat <= this.north && lng >= this.west && lng <= this.east && this.field(lat, lng, this.flow)) {
+        if (lat >= this.south && lat <= this.north && lng >= this.west && lng <= this.east && (!where || where(x, y)) && this.field(lat, lng, this.flow)) {
           this.trailX[i * TRAIL] = x;
           this.trailY[i * TRAIL] = y;
           return;
@@ -159,7 +186,9 @@ export class FlowLines {
   /** Moves every speck one frame along the flow. */
   step() {
     if (!this.field) return;
+    const old = this.haveTransform ? [this.m00, this.m01, this.m10, this.m11, this.tx, this.ty] : null;
     this.haveTransform = this.takeTransform();
+    if (old && this.haveTransform && this.count) this.spreadAfterZoomOut(old);
     if (!this.haveTransform || !this.width || !this.height) return;
     if (!this.count) this.seed();
     const { m00, m01, m10, m11, tx, ty } = this;

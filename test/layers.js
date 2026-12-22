@@ -56,14 +56,19 @@ async function run(win) {
   check(await js(`return Boolean(document.querySelector('.maplibregl-ctrl-scale')?.textContent);`), 'scale bar shown');
 
   // Gold Coast: wrecks, artificial reefs and shark gear.
-  await js(`for (const id of ['wrecks', 'reefs', 'sharkGear', 'closures']) app.fishing.set(id, true); app.style.refreshAttribution();`);
+  await js(`for (const id of ['wrecks', 'reefs', 'closures']) app.fishing.set(id, true); app.style.refreshAttribution();`);
   await go(-27.95, 153.46, 12);
   for (const [layer, word] of [['fishing-wrecks', 'Hazard'], ['fishing-reefs', 'Artificial reef'], ['fishing-shark-gear', 'Shark Control Program']]) {
+    // A drumline can sit on top of a wreck, and would take its click: shown last.
+    if (layer === 'fishing-shark-gear') { await js(`app.fishing.set('sharkGear', true); app.style.refreshAttribution();`); await wait(1500); }
     const said = await clickOn(layer);
     check(said?.includes(word), `${layer}: ${(said || 'nothing').replace(/\s*\n\s*/g, ' | ').slice(0, 170)}`);
   }
+  await js(`app.fishing.set('sharkGear', false);`);
+  await wait(800);
   await clickOn('fishing-wrecks');
   check(/^https:\/\/(museum\.wa|www\.environment)\.gov\.au\//.test(await js(`return document.querySelector('.map-info-link')?.href || '';`)), 'wreck has a History link');
+  await js(`app.fishing.set('sharkGear', true); app.style.refreshAttribution();`);
   await shot('gold-coast.png');
   check(/Underwater Cultural Heritage/.test(await credits()) && /Shark Control Program/.test(await credits()), 'their credits are listed');
   check(await js(`return Boolean(document.querySelector('.credit-more'));`), 'the credit line is shortened');

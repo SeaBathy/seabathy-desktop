@@ -215,6 +215,9 @@ function unanswered(who, result) {
 }
 const busy = (status) => status === 429 || status >= 500;
 
+const EMPTY_TRIES = 6;
+const EMPTY_WAIT_MS = 1500;
+
 /** What the downloads fetch with: every failure is told plainly, and one that may pass is tried once more. */
 function downloadNet(progress) {
   const { signal } = progress;
@@ -245,7 +248,15 @@ function downloadNet(progress) {
     /** A GeoTIFF a server cuts out on request, as an ArrayBuffer. */
     async tiff(url, who, { asking = `Asking ${who}… this can take a minute`, noData = `${capital(who)} sent no depths for this box. Try again later, or choose Worldwide.` } = {}) {
       progress.set(null, asking);
-      const result = await ask(url, who, { onBytes: (bytes) => progress.set(null, `Downloading the depths: ${formatBytes(bytes)}`) });
+      const onBytes = (bytes) => progress.set(null, `Downloading the depths: ${formatBytes(bytes)}`);
+      let result = await ask(url, who, { onBytes });
+      // GMRT's server answers with an empty file about one time in three, and the same request works a moment later.
+      for (let tries = 1; result.ok && !result.body?.length; tries++) {
+        if (tries >= EMPTY_TRIES) throw new Told(`${capital(who)} sent an empty file ${EMPTY_TRIES} times. It may be busy: try again in a minute.`, { server: true });
+        progress.set(null, `${capital(who)} sent an empty file. Asking again…`);
+        await pause(EMPTY_WAIT_MS);
+        result = await ask(url, who, { onBytes });
+      }
       // A map server explains a refusal in the body of a "400"; anything else is a failure.
       if (!result.ok && result.status !== 400) throw refused(who, result);
       if (!looksLikeTiff(result.body)) {
@@ -329,7 +340,7 @@ export function create(app) {
       made = await work(progress);
       if (stop.signal.aborted) throw new Cancelled();
       progress.set(null, 'Saving the depths…');
-      info = await api.saveSeabed(made.partial ? `${name} - surveys missing` : name, made.bytes, made.credits);
+      info = await api.saveSeabed(made.partial ? `${name} - ${made.missing || 'surveys missing'}` : name, made.bytes, made.credits);
     } catch (error) {
       setLoading(null);
       if (stop.signal.aborted || error?.name === 'AbortError') {
@@ -458,7 +469,12 @@ export function create(app) {
       const plan = overseas.planFor(area, found.found, HIGH_DETAIL_CELLS);
       if (!plan) throw new Told(`${found.place || 'Here'}: no high-detail depths in this box. Try the worldwide depths.`);
       const made = await overseas.build(area, found.found, plan, net);
-      return { bytes: new Uint8Array(await made.blob.arrayBuffer()), credits: made.credits };
+      return {
+        bytes: new Uint8Array(await made.blob.arrayBuffer()), credits: made.credits, missing: 'gaps not filled',
+        partial: made.fillerMissing
+          ? "The depths are saved, but GMRT, which fills round them, didn't answer just now, so there are gaps where they stop. Get High detail here again later to fill them."
+          : null
+      };
     }, worldwideInstead(area));
   }
 

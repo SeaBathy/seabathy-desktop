@@ -197,6 +197,12 @@ async function readChunked(image, samples, cols, rows, onProgress, win = [0, 0, 
   return out;
 }
 
+/** The credit written in the file (TIFF's Copyright tag), or "". */
+function creditIn(image) {
+  const text = image.fileDirectory.Copyright;
+  return typeof text === 'string' ? text.replace(/[\x00-\x1f]+/g, ' ').trim().slice(0, 1000) : '';
+}
+
 /**
  * Loads a GeoTIFF from a URL. Returns a depth model for single-band rasters
  * or an image model for RGB(A) imagery. `crop` ([x0, y0, x1, y1] as fractions
@@ -252,7 +258,7 @@ export async function loadTif(url, name, { maxDim = 1024, onProgress, crop = nul
     cellY *= k;
   }
 
-  const base = { name, url, width, height, cols, rows, bbox, crs, corners, centerLonLat, cellX, cellY, maxDim, crop };
+  const base = { name, url, width, height, cols, rows, bbox, crs, corners, centerLonLat, cellX, cellY, maxDim, crop, credit: creditIn(first) };
 
   if (spp >= 3) {
     const source = await pickImage(tiff, first, cols, win[2] - win[0]);

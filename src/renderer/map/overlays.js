@@ -205,7 +205,9 @@ export class OverlayLayers {
     }
     const layer = {
       id: uuid(), kind: LayerKind.GEOTIFF, name: info.name.replace(/\.tiff?$/i, ''), source: info.path,
-      visible: true, opacity: 1, ramp: null, attribution, flipped: survey.model.flipped, ...(partial ? { partial } : {})
+      visible: true, opacity: 1, ramp: null,
+      // A depth file made by SeaBathy or BathyPicker says inside whose data it is.
+      attribution: attribution || survey.model.credit || '', flipped: survey.model.flipped, ...(partial ? { partial } : {})
     };
     this.registerSurvey(layer, survey);
     this.append(layer, { belowDepthLayers: !survey.isDepth });

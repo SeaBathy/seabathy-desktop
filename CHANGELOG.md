@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.9 — 2026-12-22
+
+- **Depth files packed with Zstandard open again**, New Zealand's lidar depths among them: 1.1.8 stopped
+  with an error about WebAssembly.
+- **The credit is inside the depth files**, and opening a depth file that has one shows it on the chart.
+- **Overseas high detail** still downloads when GMRT, which fills the gaps round it, sends an empty answer
+  or is down: it is asked again, then the finer depths are saved without it and you are told.
+- **Wind and current lines** stay evenly spread when you zoom out, with no dense patch left behind.
+
 ## 1.1.8 — 2026-12-10
 
 Brings over what the Android app had gained by 1.5.8.

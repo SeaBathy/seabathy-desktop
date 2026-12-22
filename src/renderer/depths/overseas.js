@@ -568,6 +568,7 @@ export async function build(area, found, plan, net) {
   const thinGap = Math.max(2, Math.round(30 / grid.cell));
   const smallHole = Math.max(9, Math.round((50 / grid.cell) ** 2));
   const gave = {};
+  let fillerMissing = false;
   const steps = order.length + 1;
   const lat = (grid.south + grid.north) / 2;
 
@@ -578,8 +579,15 @@ export async function build(area, found, plan, net) {
     let got = 0;
     if (id === 'gmrt') {
       progress(share(0), 'Asking GMRT for the depths underneath…');
-      const block = await geographicBlock(net.GeoTIFF, await net.tiff(gmrtUrl(padded(grid, Math.max(0.004, (grid.east - grid.west) * 0.02))), SOURCES.gmrt.who), net.signal);
-      got = await resampleGeographic(layer, grid, block, null, tick);
+      try {
+        const block = await geographicBlock(net.GeoTIFF, await net.tiff(gmrtUrl(padded(grid, Math.max(0.004, (grid.east - grid.west) * 0.02))), SOURCES.gmrt.who), net.signal);
+        got = await resampleGeographic(layer, grid, block, null, tick);
+      } catch (error) {
+        if (net.signal?.aborted) throw error;
+        // GMRT only fills round the finer depths: without it they are still worth having.
+        fillerMissing = true;
+        layer.fill(NaN);
+      }
     } else if (id === 'emodnet') {
       progress(share(0), "Asking EMODnet's server…");
       const block = await geographicBlock(net.GeoTIFF, await net.tiff(emodnetUrl(padded(grid, 2 * EMODNET_CELL)), SOURCES.emodnet.who), net.signal);
@@ -651,5 +659,5 @@ export async function build(area, found, plan, net) {
   progress((steps - 0.5) / steps, 'Writing the file…');
   const credits = used.map((id) => SOURCES[id].credit);
   const blob = await writeGeoTiff(out, grid, { tick, credit: credits.join('; ') });
-  return { blob, credits, used, gave, stats: { ...statsOf(out), emptyAfterFill: empty } };
+  return { blob, credits, used, gave, fillerMissing, stats: { ...statsOf(out), emptyAfterFill: empty } };
 }
